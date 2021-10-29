@@ -140,6 +140,10 @@ static const u_int	rss_basecpu;
 SYSCTL_INT(_net_inet_rss, OID_AUTO, basecpu, CTLFLAG_RD,
     __DECONST(int *, &rss_basecpu), 0, "RSS base CPU");
 
+static u_int	rss_enabled = 0;
+SYSCTL_INT(_net_inet_rss, OID_AUTO, enabled, CTLFLAG_RDTUN, &rss_enabled, 0,
+    "RSS enabled");
+
 #endif
 /*
  * Print verbose debugging messages.
@@ -223,13 +227,13 @@ rss_init(__unused void *arg)
 		rss_ncpus = RSS_MAXCPUS;
 
 	/*
-	 * Tune RSS table entries to be no less than 2x the number of CPUs
-	 * -- unless we're running uniprocessor, in which case there's not
-	 * much point in having buckets to rearrange for load-balancing!
+	 * Tune RSS table entries to be no less than the number of CPUs,
+	 * or twice that number when RSS is enabled.  On uniprocessor
+	 * systems a single bucket suffices.
 	 */
 	if (rss_ncpus > 1) {
 		if (rss_bits == 0)
-			rss_bits = fls(rss_ncpus - 1) + 1;
+			rss_bits = fls(rss_ncpus - 1) + (rss_enabled != 0);
 
 		/*
 		 * Microsoft limits RSS table entries to 128, so apply that
@@ -334,6 +338,13 @@ rss_gethashalgo(void)
 }
 
 #ifdef RSS
+u_int
+rss_get_enabled(void)
+{
+
+	return (rss_enabled);
+}
+
 /*
  * Query the number of RSS bits in use.
  */
