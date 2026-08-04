@@ -1818,13 +1818,21 @@ igc_disable_broken_l1_2(if_ctx_t ctx)
 	struct igc_softc *sc = iflib_get_softc(ctx);
 	int cap;
 	uint32_t ctl1, mask;
+	uint16_t linkctl;
 
 	if (igc_is_device_id_i225(&sc->hw))
 		mask = PCIM_L1PM_CTL1_ASPM_L1_2 |
 		    PCIM_L1PM_CTL1_PCIPM_L1_2;
-	else if (igc_is_device_id_i226(&sc->hw))
+	else if (igc_is_device_id_i226(&sc->hw)) {
 		mask = PCIM_L1PM_CTL1_ASPM_L1_2;
-	else
+
+		/* Disable PCIe ASPM entirely for I226. */
+		if (pci_find_cap(dev, PCIY_EXPRESS, &cap) == 0) {
+			linkctl = pci_read_config(dev, cap + PCIER_LINK_CTL, 2);
+			linkctl &= ~PCIEM_LINK_CTL_ASPMC;
+			pci_write_config(dev, cap + PCIER_LINK_CTL, linkctl, 2);
+		}
+	} else
 		return;
 
 	if (pci_find_extcap(dev, PCIZ_L1PM, &cap) != 0)
