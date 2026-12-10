@@ -69,6 +69,7 @@
 #include <sys/cdefs.h> /* prerequisite */
 #include <sys/types.h>
 #include <sys/errno.h>
+#include <sys/epoch.h>
 #include <sys/malloc.h>
 #include <sys/lock.h>   /* PROT_EXEC */
 #include <sys/rwlock.h>
@@ -269,9 +270,23 @@ generic_netmap_unregister(struct netmap_adapter *na)
 			mbq_safe_fini(&kring->rx_queue);
 		}
 
+		/*
+		 * tx_event callouts atomically clear destructors for
+		 * kring->tx_event mbufs, if any. However, a concurrent
+		 * 'generic_mbuf_dtor' call might've grabbed a valid
+		 * 'struct netmap_adapter' pointer just before it was cleared.
+		 * Continuing the teardown path without waiting for such
+		 * a call would lead to a panic since we would free
+		 * the krings and the netmap adapter struct below.
+		 * Prevent this by waiting for active 'generic_mbuf_dtor' calls
+		 * to finish.
+		 */
 		for_each_tx_kring(r, kring, na) {
 			callout_drain(&kring->tx_event_callout);
+		}
+		NET_EPOCH_WAIT();
 
+		for_each_tx_kring(r, kring, na) {
 			if (kring->tx_pool == NULL) {
 				continue;
 			}
@@ -436,16 +451,27 @@ out:
 static void
 generic_mbuf_dtor(struct mbuf *m)
 {
-	struct netmap_adapter *na = GEN_TX_MBUF_NA(m);
+	struct netmap_adapter *na;
 	struct netmap_kring *kring;
+	struct epoch_tracker et;
 	unsigned int r = MBUF_TXQ(m);
-	unsigned int r_orig = r;
+	unsigned int r_orig;
 
-	if (unlikely(!nm_netmap_on(na) || r >= na->num_tx_rings)) {
-		nm_prerr("Error: no netmap adapter on device %p",
-		  GEN_TX_MBUF_IFP(m));
-		return;
-	}
+	/*
+	 * Prevent any concurrent teardowns from destroying the
+	 * attached netmap_adapter, if any. After draining the
+	 * tx_event callout for all krings, the tx_kring teardown path in
+	 * 'netmap_generic' waits for any remaining 'generic_mbuf_dtor'
+	 * callers to exit continuing the teardown.
+	 */
+	NET_EPOCH_ENTER(et);
+	na = GEN_TX_MBUF_NA(m);
+	if (na == NULL)
+		goto out;
+
+	if (r >= na->num_tx_rings)
+		r = 0;
+	r_orig = r;
 
 	/*
 	 * First, clear the event mbuf.
@@ -460,18 +486,6 @@ generic_mbuf_dtor(struct mbuf *m)
 
 		kring = na->tx_rings[r];
 		mtx_lock_spin(&kring->tx_event_lock);
-
-		/*
-		 * The netmap destructor can be called between us getting the
-		 * reference and taking the lock, in that case the ring
-		 * reference won't be valid. The destructor will free this mbuf
-		 * so we can stop here.
-		 */
-		if (GEN_TX_MBUF_NA(m) == NULL) {
-			mtx_unlock_spin(&kring->tx_event_lock);
-			return;
-		}
-
 		if (kring->tx_event == m) {
 			kring->tx_event = NULL;
 			match = true;
@@ -496,14 +510,15 @@ generic_mbuf_dtor(struct mbuf *m)
 			 */
 			nm_prlim(1, "Cannot match event %p", m);
 #endif
-			nm_generic_mbuf_dtor(m);
-			return;
+			goto out;
 		}
 	}
 
 	/* Second, wake up clients. They will reclaim the event through
 	 * txsync. */
 	netmap_generic_irq(na, r, NULL);
+out:
+	NET_EPOCH_EXIT(et);
 	nm_generic_mbuf_dtor(m);
 }
 
@@ -603,7 +618,10 @@ generic_tx_callout(void *arg)
 {
 	struct netmap_kring *kring = arg;
 
+	if (kring->tx_event != NULL)
+		SET_MBUF_DESTRUCTOR(kring->tx_event, NULL, NULL);
 	kring->tx_event = NULL;
+
 	mtx_unlock_spin(&kring->tx_event_lock);
 	netmap_generic_irq(kring->na, kring->ring_id, NULL);
 }
