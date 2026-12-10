@@ -9253,7 +9253,7 @@ pf_route(struct pf_krule *r, struct ifnet *oifp,
 	dst->sin.sin_family = AF_INET;
 	dst->sin.sin_len = sizeof(struct sockaddr_in);
 	dst->sin.sin_addr = ip->ip_dst;
-	if (ifp) { /* Only needed in forward direction and route-to */
+	if (ifp && !PF_AZERO(&pd->act.rt_addr, pd->act.rt_af)) {
 		bzero(&rt_gw, sizeof(rt_gw));
 		ro.ro_flags |= RT_HAS_GW;
 		gw = &rt_gw;
@@ -9641,8 +9641,10 @@ pf_route6(struct pf_krule *r, struct ifnet *oifp,
 	bzero(&dst, sizeof(dst));
 	dst.sin6_family = AF_INET6;
 	dst.sin6_len = sizeof(dst);
-	pf_addrcpy((struct pf_addr *)&dst.sin6_addr, &pd->act.rt_addr,
-	    AF_INET6);
+	dst.sin6_addr = ip6->ip6_dst;
+	if (!PF_AZERO(&pd->act.rt_addr, AF_INET6))
+		pf_addrcpy((struct pf_addr *)&dst.sin6_addr,
+		    &pd->act.rt_addr, AF_INET6);
 
 	if (pd->dir == PF_IN) {
 		if (ip6->ip6_hlim <= IPV6_HLIMDEC) {
