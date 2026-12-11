@@ -321,7 +321,7 @@ generic_netmap_register(struct netmap_adapter *na, int enable)
 	struct netmap_generic_adapter *gna = (struct netmap_generic_adapter *)na;
 	struct netmap_kring *kring = NULL;
 	int error;
-	int i, r;
+	int r;
 
 	if (!na) {
 		return EINVAL;
@@ -371,6 +371,7 @@ generic_netmap_register(struct netmap_adapter *na, int enable)
 				error = ENOMEM;
 				goto free_tx_pools;
 			}
+			kring->tx_event = NULL;
 			mtx_init(&kring->tx_event_lock, "tx_event_lock",
 				 NULL, MTX_SPIN);
 			callout_init_mtx(&kring->tx_event_callout,
@@ -380,15 +381,6 @@ generic_netmap_register(struct netmap_adapter *na, int enable)
 	}
 
 	netmap_krings_mode_commit(na, /*onoff=*/1);
-
-	for_each_tx_kring(r, kring, na) {
-		/* Initialize tx_pool and tx_event. */
-		for (i=0; i<na->num_tx_desc; i++) {
-			kring->tx_pool[i] = NULL;
-		}
-
-		kring->tx_event = NULL;
-	}
 
 	if (na->active_fds == 0) {
 		/* Prepare to intercept incoming traffic. */
@@ -427,10 +419,10 @@ catch_rx:
 	nm_os_catch_rx(gna, 0);
 free_tx_pools:
 	for_each_tx_kring(r, kring, na) {
-		mtx_destroy(&kring->tx_event_lock);
 		if (kring->tx_pool == NULL) {
 			continue;
 		}
+		mtx_destroy(&kring->tx_event_lock);
 		nm_os_free(kring->tx_pool);
 		kring->tx_pool = NULL;
 	}
