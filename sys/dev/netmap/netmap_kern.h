@@ -2421,8 +2421,8 @@ nm_generic_mbuf_dtor(struct mbuf *m)
 }
 
 #define SET_MBUF_DESTRUCTOR(m, fn, na)	do {		\
-	(m)->m_ext.ext_free = (fn != NULL) ?		\
-	    (void *)fn : (void *)nm_generic_mbuf_dtor;	\
+	if ((fn) != NULL)				\
+		(m)->m_ext.ext_free = (void *)(fn);	\
 	atomic_store_rel_ptr((volatile uintptr_t *)&(m)->m_ext.ext_arg1, (uintptr_t)(na));		\
 } while (0)
 
