@@ -575,6 +575,8 @@ axgbe_if_attach_pre(if_ctx_t ctx)
 		goto free_task_queue;
 	}
 
+	mtx_init(&pdata->i2c_mutex, "xgbe i2c mutex lock", NULL, MTX_DEF);
+
 	/* Init timers */
 	xgbe_init_timers(pdata);
 
@@ -836,22 +838,17 @@ axgbe_free_channels(struct axgbe_if_softc *sc)
 static void
 xgbe_service(void *ctx, int pending)
 {
-        struct xgbe_prv_data *pdata = ctx;
+	struct xgbe_prv_data *pdata = ctx;
 	struct axgbe_if_softc *sc = (struct axgbe_if_softc *)pdata;
-	bool prev_state = false;
 
-	/* Get previous link status */
-	prev_state = pdata->phy.link;
+	pdata->phy_if.phy_status(pdata);
 
-        pdata->phy_if.phy_status(pdata);
-
-	if (prev_state != pdata->phy.link &&
-		pdata->phy.link != XGBE_LINK_UNKNOWN) {
+	if (pdata->phy.link != XGBE_LINK_UNKNOWN) {
 		pdata->phy_link = pdata->phy.link;
 		axgbe_if_update_admin_status(sc->ctx);
 	}
 
-        callout_reset(&pdata->service_timer, 1*hz, xgbe_service_timer, pdata);
+	callout_reset(&pdata->service_timer, 1 * hz, xgbe_service_timer, pdata);
 }
 
 static void
@@ -1582,6 +1579,7 @@ axgbe_if_detach(if_ctx_t ctx)
 
 	/* Free workqueues */
 	taskqueue_free(pdata->dev_workqueue);
+	mtx_destroy(&pdata->i2c_mutex);
 
 	/* Release bus resources */
 	bus_release_resources(iflib_get_dev(ctx), axgbe_pci_mac_spec, mac_res);

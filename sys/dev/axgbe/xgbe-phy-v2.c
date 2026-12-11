@@ -119,8 +119,27 @@
 #include <sys/lock.h>
 #include <sys/lockmgr.h>
 
-struct mtx xgbe_cold_comm_lock;
-struct lock xgbe_comm_lock;
+static struct mtx xgbe_cold_comm_lock;
+static struct lock xgbe_comm_lock;
+
+static void
+xgbe_comm_lock_init(void *arg __unused)
+{
+	mtx_init(&xgbe_cold_comm_lock, "xgbe cold boot common lock", NULL,
+	    MTX_DEF | MTX_RECURSE);
+	lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_CANRECURSE);
+}
+SYSINIT(xgbe_comm_lock, SI_SUB_DRIVERS, SI_ORDER_FIRST,
+    xgbe_comm_lock_init, NULL);
+
+static void
+xgbe_comm_lock_destroy(void *arg __unused)
+{
+	lockdestroy(&xgbe_comm_lock);
+	mtx_destroy(&xgbe_cold_comm_lock);
+}
+SYSUNINIT(xgbe_comm_lock, SI_SUB_DRIVERS, SI_ORDER_FIRST,
+    xgbe_comm_lock_destroy, NULL);
 
 #define XGBE_PHY_PORT_SPEED_100		BIT(0)
 #define XGBE_PHY_PORT_SPEED_1000	BIT(1)
@@ -685,6 +704,7 @@ xgbe_phy_get_comm_ownership(struct xgbe_prv_data *pdata)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	unsigned long timeout;
 	unsigned int mutex_id;
+	int ret;
 
 	/* The I2C and MDIO/GPIO bus is multiplexed between multiple devices,
 	 * the driver needs to take the software mutex and then the hardware
@@ -692,9 +712,12 @@ xgbe_phy_get_comm_ownership(struct xgbe_prv_data *pdata)
 	 */
 	if (cold) {
 		mtx_lock(&xgbe_cold_comm_lock);
-	} else if (lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE, NULL) == EWOULDBLOCK) {
-		axgbe_error("unable to grab lockmgr comms lock\n");
-		return (-ETIMEDOUT);
+	} else {
+		ret = lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE | LK_TIMELOCK, NULL);
+		if (ret != 0) {
+			axgbe_error("unable to grab lockmgr comms lock: %d\n", ret);
+			return (ret == EWOULDBLOCK ? -ETIMEDOUT : -ret);
+		}
 	}
 
 	/* Clear the mutexes */
@@ -1543,7 +1566,7 @@ xgbe_phy_sfp_signals(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	uint8_t gpio_reg, gpio_ports[2];
-	int ret = 0;
+	int mux_ret, ret;
 	int prev_sfp_inputs = phy_data->port_sfp_inputs;
 	int shift = GPIO_MASK_WIDTH * (3 - phy_data->port_id);
 
@@ -1579,13 +1602,11 @@ xgbe_phy_sfp_signals(struct xgbe_prv_data *pdata)
 	    __func__, phy_data->sfp_mod_absent, phy_data->sfp_gpio_inputs);
 
 put_mux:
-	ret = xgbe_phy_sfp_put_mux(pdata);
-	if (ret) {
+	mux_ret = xgbe_phy_sfp_put_mux(pdata);
+	if (mux_ret)
 		axgbe_error("I2C error putting SFP MUX\n");
-		ret = (-EIO);
-	}
 
-	return (ret);
+	return (ret != 0 ? ret : mux_ret);
 }
 
 static int
@@ -1767,9 +1788,7 @@ xgbe_phy_sfp_detect(struct xgbe_prv_data *pdata)
 	if (ret) {
 		/* Assume last known state when an error occurs */
 		axgbe_error("%s: eeprom read failed\n", __func__);
-		ret = xgbe_read_gpio_expander(pdata);
-
-		if (!ret)
+		if (xgbe_read_gpio_expander(pdata) == 0)
 			xgbe_log_gpio_expander(pdata);
 
 		goto put;
@@ -3198,6 +3217,7 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	struct mii_data *mii = NULL;
 	unsigned int reg;
+	bool sfp_status_unknown = false;
 	int ret;
 
 	*an_restart = 0;
@@ -3208,7 +3228,8 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 		ret = xgbe_phy_sfp_detect(pdata);
 
 		if (ret) {
-			return (XGBE_LINK_UNKNOWN);
+			sfp_status_unknown = true;
+			goto mdio_read;
 		}
 
 		if (phy_data->sfp_changed) {
@@ -3268,8 +3289,10 @@ mdio_read:
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	axgbe_printf(1, "%s: link_status reg: 0x%x\n", __func__, reg);
-	if (reg & MDIO_STAT1_LSTATUS)
-		return (XGBE_LINK_UP);
+	if (reg & MDIO_STAT1_LSTATUS) {
+		/* PCS carrier alone cannot establish the SFP link state. */
+		return (sfp_status_unknown ? XGBE_LINK_UNKNOWN : XGBE_LINK_UP);
+	}
 
 	/* No link, attempt a receiver reset cycle */
 	xgbe_rrc(pdata);
@@ -3866,12 +3889,6 @@ xgbe_phy_init(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data;
 	int ret;
-
-	/* Initialize the global locks */
-	if (!mtx_initialized(&xgbe_cold_comm_lock))
-		mtx_init(&xgbe_cold_comm_lock, "xgbe cold boot common lock",
-			NULL, MTX_DEF | MTX_RECURSE);
-	lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_TIMELOCK | LK_CANRECURSE);
 
 	/* Check if enabled */
 	if (!xgbe_phy_port_enabled(pdata)) {

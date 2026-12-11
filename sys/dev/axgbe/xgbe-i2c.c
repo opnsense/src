@@ -117,14 +117,12 @@
 
 #include <sys/systm.h>
 #include <sys/proc.h>
-#include <sys/types.h>
-#include <sys/lock.h>
-#include <sys/lockmgr.h>
-
-struct lock xgbe_i2c_lock;
+#include <sys/time.h>
 
 #define XGBE_ABORT_COUNT	500
 #define XGBE_DISABLE_COUNT	1000
+#define XGBE_I2C_POLL_DELAY	200	/* microseconds */
+#define XGBE_I2C_POLL_COUNT	(20 * 1000000 / XGBE_I2C_POLL_DELAY)
 
 #define XGBE_STD_SPEED		1
 
@@ -295,16 +293,19 @@ xgbe_i2c_clear_isr_interrupts(struct xgbe_prv_data *pdata, unsigned int isr)
 }
 
 static void
-xgbe_i2c_isr(void *data)
+xgbe_i2c_process_interrupts(struct xgbe_prv_data *pdata)
 {
-	struct xgbe_prv_data *pdata = (struct xgbe_prv_data *)data;
 	struct xgbe_i2c_op_state *state = &pdata->i2c.op_state;
 	unsigned int isr;
 
-	isr = XI2C_IOREAD(pdata, IC_RAW_INTR_STAT);
+	mtx_assert(&pdata->i2c_mutex, MA_OWNED);
+	if (state->op == NULL || pdata->i2c_complete)
+		return;
+
+	isr = XI2C_IOREAD(pdata, IC_INTR_STAT);
 	axgbe_printf(3, "%s: isr 0x%x\n", __func__, isr);
 	if (!isr)
-		goto reissue_check;
+		return;
 
 	axgbe_printf(3, "%s: I2C interrupt status=%#010x\n", __func__, isr);
 
@@ -314,8 +315,6 @@ xgbe_i2c_isr(void *data)
 		axgbe_printf(1, "%s: I2C TX_ABRT received (%#010x) for target "
 		    "%#04x\n", __func__, state->tx_abort_source,
 		    state->op->target);
-
-		xgbe_i2c_disable_interrupts(pdata);
 
 		state->ret = -EIO;
 		goto out;
@@ -332,17 +331,12 @@ out:
 	axgbe_printf(3, "%s: ret %d stop %d\n", __func__, state->ret,
 	    XI2C_GET_BITS(isr, IC_RAW_INTR_STAT, STOP_DET));
 
-	if (state->ret || XI2C_GET_BITS(isr, IC_RAW_INTR_STAT, STOP_DET)) {
+	if (state->ret || (isr & XGBE_INTR_STOP_DET)) {
+		xgbe_i2c_disable_interrupts(pdata);
 		pdata->i2c_complete = true;
-		if (!cold) {
+		if (!cold)
 			wakeup_one(&pdata->i2c_complete);
-		}
 	}
-
-reissue_check:
-	/* Reissue interrupt if status is not clear */
-	if (pdata->vdata->irq_reissue_support)
-		XP_IOWRITE(pdata, XP_INT_REISSUE_EN, 1 << 2);
 }
 
 static void
@@ -388,14 +382,20 @@ xgbe_i2c_set_target(struct xgbe_prv_data *pdata, unsigned int addr)
 static void
 xgbe_i2c_combined_isr(struct xgbe_prv_data *pdata)
 {
-	xgbe_i2c_isr(pdata);
+	mtx_lock(&pdata->i2c_mutex);
+	xgbe_i2c_process_interrupts(pdata);
+	/* Reissue interrupt if status is not clear. */
+	if (pdata->vdata->irq_reissue_support)
+		XP_IOWRITE(pdata, XP_INT_REISSUE_EN, 1 << 2);
+	mtx_unlock(&pdata->i2c_mutex);
 }
 
 static int
 xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 {
 	struct xgbe_i2c_op_state *state = &pdata->i2c.op_state;
-	unsigned long timeout;
+	sbintime_t deadline;
+	unsigned int poll;
 	int ret;
 
 	mtx_lock(&pdata->i2c_mutex);
@@ -410,6 +410,7 @@ xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 
 	xgbe_i2c_set_target(pdata, op->target);
 
+	pdata->i2c_complete = false;
 	memset(state, 0, sizeof(*state));
 	state->op = op;
 	state->tx_len = op->len;
@@ -421,40 +422,34 @@ xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 	ret = xgbe_i2c_enable(pdata);
 	if (ret) {
 		axgbe_error("failed to enable i2c master\n");
-		goto out;
+		goto disable;
 	}
 
-	/* Enabling the interrupts will cause the TX FIFO empty interrupt to
-	 * fire and begin to process the command via the ISR.
-	 */
 	xgbe_i2c_enable_interrupts(pdata);
 
 	if (cold) {
-		timeout = ticks + (20 * hz);
-		while (ticks < timeout) {
-
-			if (!pdata->i2c_complete) {
-				DELAY(200);
-				continue;
-			}
-
-			axgbe_printf(1, "%s: I2C OP complete\n", __func__);
-			break;
+		/* During boot, service the controller without sleeping. */
+		for (poll = 0; poll < XGBE_I2C_POLL_COUNT; poll++) {
+			xgbe_i2c_process_interrupts(pdata);
+			if (pdata->i2c_complete)
+				break;
+			DELAY(XGBE_I2C_POLL_DELAY);
 		}
-
-		if ((ticks >= timeout) && !pdata->i2c_complete) {
-			axgbe_error("%s: operation timed out\n", __func__);
-			ret = -ETIMEDOUT;
-			goto disable;
-		}
-
 	} else {
-		if (mtx_sleep(&pdata->i2c_complete, &pdata->i2c_mutex, 0, "i2c_xfer",
-			      10*hz) == EWOULDBLOCK) {
-			axgbe_error("%s: operation timed out\n", __func__);
-			ret = (-ETIMEDOUT);
-			goto disable;
+		/* The interrupt thread publishes completion under i2c_mutex. */
+		deadline = sbinuptime() + 10 * SBT_1S;
+		while (!pdata->i2c_complete) {
+			ret = msleep_sbt(&pdata->i2c_complete, &pdata->i2c_mutex,
+			    0, "i2c_xfer", deadline, 0, C_ABSOLUTE);
+			if (ret != 0)
+				break;
 		}
+	}
+
+	if (!pdata->i2c_complete) {
+		axgbe_error("%s: operation timed out\n", __func__);
+		ret = -ETIMEDOUT;
+		goto disable;
 	}
 
 	axgbe_printf(1, "%s: I2C OP complete\n", __func__);
@@ -474,7 +469,7 @@ xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 	axgbe_printf(3, "i2c xfer finished ---->>>\n");
 
 disable:
-	pdata->i2c_complete = false;
+	state->op = NULL;
 	xgbe_i2c_disable_interrupts(pdata);
 	xgbe_i2c_disable(pdata);
 
@@ -513,10 +508,6 @@ static int
 xgbe_i2c_init(struct xgbe_prv_data *pdata)
 {
 	int ret;
-
-	/* initialize lock for i2c */
-	mtx_init(&pdata->i2c_mutex, "xgbe i2c mutex lock", NULL, MTX_DEF);
-	pdata->i2c_complete = false;
 
 	xgbe_i2c_disable_interrupts(pdata);
 
