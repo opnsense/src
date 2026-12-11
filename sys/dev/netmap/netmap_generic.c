@@ -238,14 +238,6 @@ generic_netmap_unregister(struct netmap_adapter *na)
 
 	netmap_krings_mode_commit(na, /*onoff=*/0);
 
-	for_each_rx_kring(r, kring, na) {
-		/* Free the mbufs still pending in the RX queues,
-		 * that did not end up into the corresponding netmap
-		 * RX rings. */
-		mbq_safe_purge(&kring->rx_queue);
-		nm_os_mitigation_cleanup(&gna->mit[r]);
-	}
-
 	/* Decrement reference counter for the mbufs in the
 	 * TX pools. These mbufs can be still pending in drivers,
 	 * (e.g. this happens with virtio-net driver, which
@@ -264,12 +256,6 @@ generic_netmap_unregister(struct netmap_adapter *na)
 	}
 
 	if (na->active_fds == 0) {
-		nm_os_free(gna->mit);
-
-		for_each_rx_kring(r, kring, na) {
-			mbq_safe_fini(&kring->rx_queue);
-		}
-
 		/*
 		 * tx_event callouts atomically clear destructors for
 		 * kring->tx_event mbufs, if any. However, a concurrent
@@ -284,7 +270,24 @@ generic_netmap_unregister(struct netmap_adapter *na)
 		for_each_tx_kring(r, kring, na) {
 			callout_drain(&kring->tx_event_callout);
 		}
+		/* Also wait for in-flight RX callbacks before purging queues. */
 		NET_EPOCH_WAIT();
+	}
+
+	for_each_rx_kring(r, kring, na) {
+		/* Free the mbufs still pending in the RX queues,
+		 * that did not end up into the corresponding netmap
+		 * RX rings. */
+		mbq_safe_purge(&kring->rx_queue);
+		nm_os_mitigation_cleanup(&gna->mit[r]);
+	}
+
+	if (na->active_fds == 0) {
+		nm_os_free(gna->mit);
+
+		for_each_rx_kring(r, kring, na) {
+			mbq_safe_fini(&kring->rx_queue);
+		}
 
 		for_each_tx_kring(r, kring, na) {
 			if (kring->tx_pool == NULL) {
