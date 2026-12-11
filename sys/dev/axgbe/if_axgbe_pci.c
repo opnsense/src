@@ -848,34 +848,48 @@ xgbe_service(void *ctx, int pending)
 		axgbe_if_update_admin_status(sc->ctx);
 	}
 
-	callout_reset(&pdata->service_timer, 1 * hz, xgbe_service_timer, pdata);
+	mtx_lock(&pdata->timer_mutex);
+	if (pdata->service_enabled)
+		callout_reset(&pdata->service_timer, hz, xgbe_service_timer, pdata);
+	mtx_unlock(&pdata->timer_mutex);
 }
 
 static void
 xgbe_service_timer(void *data)
 {
-        struct xgbe_prv_data *pdata = data;
+	struct xgbe_prv_data *pdata = data;
 
-        taskqueue_enqueue(pdata->dev_workqueue, &pdata->service_work);
+	mtx_assert(&pdata->timer_mutex, MA_OWNED);
+	if (pdata->service_enabled)
+		taskqueue_enqueue(pdata->dev_workqueue, &pdata->service_work);
 }
 
 static void
 xgbe_init_timers(struct xgbe_prv_data *pdata)
 {
-        callout_init(&pdata->service_timer, 1);
+	mtx_init(&pdata->timer_mutex, "xgbe service timer", NULL, MTX_DEF);
+	callout_init_mtx(&pdata->service_timer, &pdata->timer_mutex, 0);
 }
 
 static void
 xgbe_start_timers(struct xgbe_prv_data *pdata)
 {
-	callout_reset(&pdata->service_timer, 1*hz, xgbe_service_timer, pdata);
+	mtx_lock(&pdata->timer_mutex);
+	pdata->service_enabled = true;
+	callout_reset(&pdata->service_timer, hz, xgbe_service_timer, pdata);
+	mtx_unlock(&pdata->timer_mutex);
 }
 
 static void
 xgbe_stop_timers(struct xgbe_prv_data *pdata)
 {
-        callout_drain(&pdata->service_timer);
-        callout_stop(&pdata->service_timer);
+	/* Block both new work and rearming by a task already in progress. */
+	mtx_lock(&pdata->timer_mutex);
+	pdata->service_enabled = false;
+	mtx_unlock(&pdata->timer_mutex);
+
+	callout_drain(&pdata->service_timer);
+	taskqueue_drain(pdata->dev_workqueue, &pdata->service_work);
 }
 
 static void
@@ -1571,6 +1585,7 @@ axgbe_if_detach(if_ctx_t ctx)
 	mac_res[0] = pdata->xgmac_res;
 	mac_res[1] = pdata->xpcs_res;
 
+	xgbe_stop_timers(pdata);
 	phy_if->phy_stop(pdata);
 	phy_if->phy_exit(pdata);
 
@@ -1579,6 +1594,7 @@ axgbe_if_detach(if_ctx_t ctx)
 
 	/* Free workqueues */
 	taskqueue_free(pdata->dev_workqueue);
+	mtx_destroy(&pdata->timer_mutex);
 	mtx_destroy(&pdata->i2c_mutex);
 
 	/* Release bus resources */
@@ -1665,7 +1681,6 @@ axgbe_pci_stop(if_ctx_t ctx)
 	}
 
 	xgbe_stop_timers(pdata);
-	taskqueue_drain_all(pdata->dev_workqueue);
 
 	hw_if->disable_tx(pdata);
 	hw_if->disable_rx(pdata);

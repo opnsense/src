@@ -1124,6 +1124,7 @@ struct xgbe_prv_data {
 	struct task service_work;
 	struct callout service_timer;
 	struct mtx timer_mutex;
+	bool service_enabled;
 
 	/* Rings for Tx/Rx on a DMA channel */
 	struct xgbe_channel *channel[XGBE_MAX_DMA_CHANNELS];
