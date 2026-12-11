@@ -176,7 +176,7 @@ axgbe_isc_txd_encap(void *arg, if_pkt_info_t pi)
 	struct xgbe_ring_desc	*rdesc;
 	struct xgbe_ring_data	*rdata;
 	struct xgbe_packet_data *packet;
-	unsigned int cur, start, tx_set_ic;
+	unsigned int cur, start, tx_set_ic, cic;
 	uint16_t offset, hlen, datalen, tcp_payload_len = 0;
 	int cur_seg = 0;
 
@@ -216,6 +216,15 @@ axgbe_isc_txd_encap(void *arg, if_pkt_info_t pi)
 	hlen = axgbe_calculate_tx_parms(pdata, pi, packet);
 	axgbe_printf(1, "%s: ipi_len %d tx_pkts %d tx_bytes %d hlen %d\n",
 	    __func__, pi->ipi_len, packet->tx_packets, packet->tx_bytes, hlen);
+
+	/* RX checksum status can still be present on forwarded packets. */
+	if (pi->ipi_csum_flags & (CSUM_IP_TCP | CSUM_IP_UDP | CSUM_IP_SCTP |
+	    CSUM_IP6_TCP | CSUM_IP6_UDP | CSUM_IP6_SCTP | CSUM_TSO))
+		cic = 0x3;	/* IP header and transport checksum */
+	else if (pi->ipi_csum_flags & CSUM_IP)
+		cic = 0x1;	/* IPv4 header checksum only */
+	else
+		cic = 0;
 
 	ring->coalesce_count += packet->tx_packets;
 	if (!pdata->tx_frames)
@@ -289,9 +298,7 @@ axgbe_isc_txd_encap(void *arg, if_pkt_info_t pi)
 		/* Enable CRC and Pad Insertion */	
 		XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CPC, 0);
 
-		/* Enable HW CSUM*/
-		if (pi->ipi_csum_flags)
-			XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CIC, 0x3);
+		XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CIC, cic);
 
 		/* Set total length to be transmitted */
 		XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, FL, pi->ipi_len);
@@ -329,9 +336,7 @@ axgbe_isc_txd_encap(void *arg, if_pkt_info_t pi)
 			/* Mark it as NORMAL descriptor */
 			XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CTXT, 0);
 
-			/* Enable HW CSUM*/
-			if (pi->ipi_csum_flags)
-				XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CIC, 0x3);
+			XGMAC_SET_BITS_LE(rdesc->desc3, TX_NORMAL_DESC3, CIC, cic);
 	
 			axgbe_printf(1, "%s: cur %d lo 0x%lx hi 0x%lx ds_len 0x%x "
 			    "ipi_len 0x%x\n", __func__, cur,
