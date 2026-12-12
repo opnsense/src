@@ -106,7 +106,7 @@ static void	ip_mloopback(struct ifnet *, const struct mbuf *, int);
 extern int in_mcast_loop;
 
 static inline int
-ip_output_pfil(struct mbuf **mp, struct ifnet **ifp, int flags,
+ip_output_pfil(struct mbuf **mp, struct ifnet *ifp, int flags,
     struct inpcb *inp, struct sockaddr_in *dst, int *fibnum, int *error)
 {
 	struct mbuf *m;
@@ -120,9 +120,9 @@ ip_output_pfil(struct mbuf **mp, struct ifnet **ifp, int flags,
 	/* Run through list of hooks for output packets. */
 	odst.s_addr = ip->ip_dst.s_addr;
 	if (flags & IP_FORWARDING)
-		ret = pfil_mbuf_fwd(V_inet_pfil_head, mp, *ifp, inp);
+		ret = pfil_mbuf_fwd(V_inet_pfil_head, mp, ifp, inp);
 	else
-		ret = pfil_mbuf_out(V_inet_pfil_head, mp, *ifp, inp);
+		ret = pfil_mbuf_out(V_inet_pfil_head, mp, ifp, inp);
 
 	switch (ret) {
 	case PFIL_DROPPED:
@@ -193,11 +193,10 @@ ip_output_pfil(struct mbuf **mp, struct ifnet **ifp, int flags,
 		return 1; /* Finished */
 	}
 	/* Or forward to some other address? */
-	if (IP_HAS_NEXTHOP(m) && !ip_get_fwdtag(m, dst, ifp)) {
+	if (IP_HAS_NEXTHOP(m)) {
 		m->m_flags |= M_SKIP_FIREWALL;
-		ip_flush_fwdtag(m);
 
-		return -1; /* Reloop for CHANGE of dst */
+		return -2; /* Forwarding tag */
 	}
 
 	return 0;
@@ -408,7 +407,8 @@ again:
 	 */
 	if (ro->ro_nh != NULL &&
 	    ((!NH_IS_VALID(ro->ro_nh)) || dst->sin_family != AF_INET ||
-	    dst->sin_addr.s_addr != ip->ip_dst.s_addr))
+	    (dst->sin_addr.s_addr != ip->ip_dst.s_addr &&
+	    (!(flags & IP_FORWARDING) || !IP_HAS_NEXTHOP(m)))))
 		RO_INVALIDATE_CACHE(ro);
 	ia = NULL;
 	/*
@@ -702,9 +702,10 @@ sendit:
 
 	/* Jump over all PFIL processing if hooks are not active. */
 	if (PFIL_HOOKED_OUT(V_inet_pfil_head)) {
-		struct ifnet *oifp = ifp;
-		switch (ip_output_pfil(&m, &ifp, flags, inp, dst, &fibnum,
-		    &error)) {
+		int ret = ip_output_pfil(&m, ifp, flags, inp, dst, &fibnum,
+		    &error);
+
+		switch (ret) {
 		case 1: /* Finished */
 			goto done;
 
@@ -713,6 +714,7 @@ sendit:
 			ip_len = ntohs(ip->ip_len);
 			break;
 
+		case -2: /* Forwarding tag */
 		case -1: /* Need to try again */
 			/* Reset everything for a new round */
 			if (ro != NULL) {
@@ -721,17 +723,25 @@ sendit:
 			}
 			gw = (const struct sockaddr *)dst;
 			ip = mtod(m, struct ip *);
-			if (oifp != ifp) {
-				/*
-				 * pf(4) decided on interface so
-				 * emulate the previous way of
-				 * if_output() with new ifp/dst
-				 * combo and no route set.
-				 */
-				IFP_TO_IA(ifp, ia);
-				mtu = ifp->if_mtu;
-				ro = NULL;
-				break;
+			if (ret == -2) {
+				struct nhop_object *nh;
+				bool direct;
+
+				nh = ip_fib_lookup(m, dst, NHR_NONE, &direct);
+				ip_flush_fwdtag(m);
+				if (direct) {
+					if (nh == NULL) {
+						IPSTAT_INC(ips_noroute);
+						error = EHOSTUNREACH;
+						goto bad;
+					}
+					ifp = nh->nh_ifp;
+					ia = ifatoia(nh->nh_ifa);
+					mtu = nh->nh_mtu;
+					ip_len = ntohs(ip->ip_len);
+					ro = NULL;
+					break;
+				}
 			}
 			goto again;
 		}
@@ -1690,4 +1700,54 @@ ip_flush_fwdtag(struct mbuf *m)
 		m->m_flags &= ~(M_IP_NEXTHOP | M_FASTFWD_OURS);
 		m_tag_delete(m, fwd_tag);
 	}
+}
+
+/*
+ * Resolve a packet's next hop, including policy routing.
+ * Without NHR_REF the result is valid in the current network epoch.
+ * If direct is provided, report whether an explicit interface was selected
+ * by a forwarding tag, even if nexthop construction fails.
+ */
+struct nhop_object *
+ip_fib_lookup(struct mbuf *m, struct sockaddr_in *dst, uint32_t flags,
+    bool *direct)
+{
+	struct ifnet *ifp = NULL;
+	struct ifaddr *ifa;
+	struct nhop_object *nh;
+	int error;
+
+	NET_EPOCH_ASSERT();
+	if (direct != NULL)
+		*direct = false;
+	if (IP_HAS_NEXTHOP(m)) {
+		if (ip_get_fwdtag(m, dst, &ifp) != 0)
+			m->m_flags &= ~M_IP_NEXTHOP;
+		else if (ifp != NULL) {
+			if (direct != NULL)
+				*direct = true;
+			if (ifp->if_afdata_initialized == 0)
+				return (NULL);
+			ifa = ifaof_ifpforaddr(sintosa(dst), ifp);
+			if (ifa == NULL)
+				return (NULL);
+			nh = nhop_alloc(M_GETFIB(m), AF_INET);
+			if (nh == NULL)
+				return (NULL);
+			nhop_set_transmit_ifp(nh, ifp);
+			nhop_set_src(nh, ifa);
+			nhop_set_direct_gw(nh, ifp);
+			nh = nhop_get_nhop(nh, &error);
+			/*
+			 * A finalized nexthop and its dependencies are
+			 * destroyed only after the network epoch ends.
+			 */
+			if (nh != NULL && (flags & NHR_REF) == 0)
+				nhop_free(nh);
+			return (nh);
+		}
+	}
+
+	return (fib4_lookup(M_GETFIB(m), dst->sin_addr, 0, flags,
+	    m->m_pkthdr.flowid));
 }

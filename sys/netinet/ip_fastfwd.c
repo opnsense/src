@@ -194,12 +194,11 @@ ip_redir_alloc(struct mbuf *m, struct nhop_object *nh, u_short ip_len,
 
 
 static int
-ip_findroute(struct nhop_object **pnh, struct in_addr dest, struct mbuf *m)
+ip_findroute(struct nhop_object **pnh, struct sockaddr_in *dst, struct mbuf *m)
 {
 	struct nhop_object *nh;
 
-	nh = fib4_lookup(M_GETFIB(m), dest, 0, NHR_NONE,
-	    m->m_pkthdr.flowid);
+	nh = ip_fib_lookup(m, dst, NHR_NONE, NULL);
 	if (nh == NULL) {
 		IPSTAT_INC(ips_noroute);
 		IPSTAT_INC(ips_cantforward);
@@ -240,12 +239,12 @@ ip_tryforward(struct mbuf *m)
 	struct mbuf *m0 = NULL;
 	struct nhop_object *nh = NULL;
 	struct route ro;
-	struct sockaddr_in *dst, ndst;
+	struct sockaddr_in *dst;
 	const struct sockaddr *gw;
 	struct in_addr dest, odest, rtdest, osrc;
 	uint16_t ip_len, ip_off;
 	int error = 0;
-	struct ifnet *nifp = NULL;
+	bool fwdtag;
 	struct mbuf *mcopy = NULL;
 	struct in_addr redest;
 	/*
@@ -379,25 +378,21 @@ passin:
 #endif
 
 	/*
-	 * Next hop forced by pfil(9) hook?
-	 */
-	if (IP_HAS_NEXTHOP(m) && !ip_get_fwdtag(m, &ndst, &nifp)) {
-		dest.s_addr = ndst.sin_addr.s_addr;
-	}
-
-	/*
 	 * Find route to destination.
 	 */
-	if (!nifp && ip_findroute(&nh, dest, m) != 0)
+	bzero(&ro, sizeof(ro));
+	dst = (struct sockaddr_in *)&ro.ro_dst;
+	dst->sin_family = AF_INET;
+	dst->sin_len = sizeof(*dst);
+	dst->sin_addr = dest;
+	fwdtag = IP_HAS_NEXTHOP(m);
+	if (ip_findroute(&nh, dst, m) != 0)
 		return (NULL);	/* icmp unreach already sent */
-
-	if (!nifp)
-		nifp = nh->nh_ifp;
 
 	/*
 	 * Avoid second route lookup by caching destination.
 	 */
-	rtdest.s_addr = dest.s_addr;
+	rtdest = dst->sin_addr;
 
 	/*
 	 * Step 5: outgoing firewall packet processing
@@ -405,7 +400,7 @@ passin:
 	if (!PFIL_HOOKED_OUT(V_inet_pfil_head))
 		goto passout;
 
-	if (pfil_mbuf_fwd(V_inet_pfil_head, &m, nifp,
+	if (pfil_mbuf_fwd(V_inet_pfil_head, &m, nh->nh_ifp,
 	    NULL) != PFIL_PASS)
 		goto drop;
 
@@ -418,8 +413,8 @@ passin:
 	/*
 	 * Destination address changed?
 	 */
-	if (odest.s_addr != dest.s_addr || IP_HAS_NEXTHOP(m)) {
-		struct ifnet *nnifp = NULL;
+	fwdtag = fwdtag || IP_HAS_NEXTHOP(m);
+	if (odest.s_addr != dest.s_addr || fwdtag) {
 		/*
 		 * Is it now for a local address on this host?
 		 */
@@ -434,13 +429,11 @@ forwardlocal:
 		/*
 		 * Redo route lookup with new destination address
 		 */
-		if (!ip_get_fwdtag(m, &ndst, &nnifp)) {
-			dest.s_addr = ndst.sin_addr.s_addr;
+		if (fwdtag || dest.s_addr != rtdest.s_addr) {
+			dst->sin_addr = dest;
+			if (ip_findroute(&nh, dst, m) != 0)
+				return (NULL);	/* icmp unreach already sent */
 		}
-		if (!nnifp && dest.s_addr != rtdest.s_addr &&
-		    ip_findroute(&nh, dest, m) != 0)
-			return (NULL);	/* icmp unreach already sent */
-		nifp = nnifp ? nnifp : nh->nh_ifp;
 	}
 
 passout:
@@ -450,12 +443,7 @@ passout:
 	ip_len = ntohs(ip->ip_len);
 	ip_off = ntohs(ip->ip_off);
 
-	bzero(&ro, sizeof(ro));
-	dst = (struct sockaddr_in *)&ro.ro_dst;
-	dst->sin_family = AF_INET;
-	dst->sin_len = sizeof(*dst);
-	dst->sin_addr = dest;
-	if (nh && nh->nh_ifp == nifp && nh->nh_flags & NHF_GATEWAY) {
+	if (nh->nh_flags & NHF_GATEWAY) {
 		gw = &nh->gw_sa;
 		ro.ro_flags |= RT_HAS_GW;
 	} else
@@ -469,19 +457,19 @@ passout:
 	 * invalid checksum.
 	 */
 	if (__predict_false(m->m_pkthdr.csum_flags & CSUM_IP &
-	    ~nifp->if_hwassist)) {
+	    ~nh->nh_ifp->if_hwassist)) {
 		ip->ip_sum = 0;
 		ip->ip_sum = in_cksum(m, (ip->ip_hl << 2));
 		m->m_pkthdr.csum_flags &= ~CSUM_IP;
 	}
 	if (__predict_false(m->m_pkthdr.csum_flags & CSUM_DELAY_DATA &
-	    ~nifp->if_hwassist)) {
+	    ~nh->nh_ifp->if_hwassist)) {
 		in_delayed_cksum(m);
 		m->m_pkthdr.csum_flags &= ~CSUM_DELAY_DATA;
 	}
 #if defined(SCTP) || defined(SCTP_SUPPORT)
 	if (__predict_false(m->m_pkthdr.csum_flags & CSUM_IP_SCTP &
-	    ~nifp->if_hwassist)) {
+	    ~nh->nh_ifp->if_hwassist)) {
 		sctp_delayed_cksum(m, (uint32_t)(ip->ip_hl << 2));
 		m->m_pkthdr.csum_flags &= ~CSUM_IP_SCTP;
 	}
@@ -490,13 +478,13 @@ passout:
 	/* Handle redirect case. */
 	redest.s_addr = 0;
 	if (V_ipsendredirects && osrc.s_addr == ip->ip_src.s_addr &&
-	    nifp == m->m_pkthdr.rcvif)
+	    nh->nh_ifp == m->m_pkthdr.rcvif)
 		mcopy = ip_redir_alloc(m, nh, ip_len, &osrc, &redest);
 
 	/*
 	 * Check if packet fits MTU or if hardware will fragment for us
 	 */
-	if (ip_len <= nifp->if_mtu) {
+	if (ip_len <= nh->nh_mtu) {
 		/*
 		 * Avoid confusing lower layers.
 		 */
@@ -504,8 +492,8 @@ passout:
 		/*
 		 * Send off the packet via outgoing interface
 		 */
-		IP_PROBE(send, NULL, NULL, ip, nifp, ip, NULL);
-		error = (*nifp->if_output)(nifp, m, gw, &ro);
+		IP_PROBE(send, NULL, NULL, ip, nh->nh_ifp, ip, NULL);
+		error = (*nh->nh_ifp->if_output)(nh->nh_ifp, m, gw, &ro);
 	} else {
 		/*
 		 * Handle EMSGSIZE with icmp reply needfrag for TCP MTU discovery
@@ -513,15 +501,15 @@ passout:
 		if (ip_off & IP_DF) {
 			IPSTAT_INC(ips_cantfrag);
 			icmp_error(m, ICMP_UNREACH, ICMP_UNREACH_NEEDFRAG,
-				0, nifp->if_mtu);
+				0, nh->nh_mtu);
 			goto consumed;
 		} else {
 			/*
 			 * We have to fragment the packet
 			 */
 			m->m_pkthdr.csum_flags |= CSUM_IP;
-			if (ip_fragment(ip, &m, nifp->if_mtu,
-			    nifp->if_hwassist) != 0)
+			if (ip_fragment(ip, &m, nh->nh_mtu,
+			    nh->nh_ifp->if_hwassist) != 0)
 				goto drop;
 			KASSERT(m != NULL, ("null mbuf and no error"));
 			/*
@@ -537,9 +525,9 @@ passout:
 				m_clrprotoflags(m);
 
 				IP_PROBE(send, NULL, NULL,
-				    mtod(m, struct ip *), nifp,
+				    mtod(m, struct ip *), nh->nh_ifp,
 				    mtod(m, struct ip *), NULL);
-				error = (*nifp->if_output)(nifp, m,
+				error = (*nh->nh_ifp->if_output)(nh->nh_ifp, m,
 				    gw, &ro);
 				if (error)
 					break;
