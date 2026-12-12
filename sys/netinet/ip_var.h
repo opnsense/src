@@ -255,7 +255,7 @@ ipproto_ctlinput_t	rip_ctlinput;
 #define	IP_HAS_NEXTHOP(m)	((m)->m_flags & M_IP_NEXTHOP)
 struct nhop_object;
 struct nhop_object *ip_fib_lookup(struct mbuf *, struct sockaddr_in *,
-    uint32_t, bool *);
+    uint32_t, bool *, struct nhop_object *);
 int	ip_set_fwdtag(struct mbuf *, const struct sockaddr_in *, const struct ifnet *);
 int	ip_get_fwdtag(struct mbuf *, struct sockaddr_in *, struct ifnet **);
 void	ip_flush_fwdtag(struct mbuf *);

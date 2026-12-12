@@ -980,7 +980,7 @@ ip_forward(struct mbuf *m, int srcrt)
 	sin->sin_family = AF_INET;
 	sin->sin_len = sizeof(*sin);
 	sin->sin_addr = ip->ip_dst;
-	ro.ro_nh = ip_fib_lookup(m, sin, NHR_REF, NULL);
+	ro.ro_nh = ip_fib_lookup(m, sin, NHR_REF, NULL, NULL);
 	if (ro.ro_nh != NULL) {
 		if (ro.ro_nh->nh_flags & (NHF_BLACKHOLE | NHF_BROADCAST)) {
 			IPSTAT_INC(ips_cantforward);

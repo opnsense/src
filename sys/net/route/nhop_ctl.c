@@ -323,6 +323,58 @@ nhop_get_nhop(struct nhop_object *nh, int *perror)
 	return (nhop_get_nhop_internal(rnh, nh, perror));
 }
 
+/*
+ * Construct a direct IPv4 nexthop.  Caller-supplied storage is usable
+ * only as a borrowed dataplane nexthop within the network epoch and
+ * the lifetime of that storage.
+ * Otherwise, return a referenced, unlinked nexthop.
+ */
+struct nhop_object *
+nhop_get_direct4(uint32_t fibnum, struct ifnet *ifp, struct ifaddr *ifa,
+    struct nhop_object *storage)
+{
+	struct nhop_priv priv;
+	struct nhop_object *nh;
+	struct rib_head *rnh;
+	int error;
+
+	NET_EPOCH_ASSERT();
+	rnh = rt_tables_get_rnh(fibnum, AF_INET);
+	if (rnh == NULL)
+		return (NULL);
+
+	if (storage != NULL) {
+		nh = storage;
+		bzero(nh, sizeof(*nh));
+		bzero(&priv, sizeof(priv));
+		nh->nh_priv = &priv;
+		priv.nh = nh;
+		priv.nh_fibnum = fibnum;
+		priv.nh_upper_family = AF_INET;
+	} else {
+		nh = nhop_alloc(fibnum, AF_INET);
+		if (nh == NULL)
+			return (NULL);
+	}
+
+	nhop_set_transmit_ifp(nh, ifp);
+	nhop_set_src(nh, ifa);
+	nhop_set_direct_gw(nh, ifp);
+	nh->nh_aifp = get_aifp(nh);
+	error = rnh->rnh_augment_nh(fibnum, nh);
+	if (storage != NULL) {
+		nh->nh_priv = NULL;
+		return (error == 0 ? nh : NULL);
+	}
+	if (error != 0) {
+		nhop_free(nh);
+		return (NULL);
+	}
+
+	error = finalize_nhop(rnh->nh_control, nh, false);
+	return (error == 0 ? nh : NULL);
+}
+
 struct nhop_object *
 nhop_get_nhop_internal(struct rib_head *rnh, struct nhop_object *nh, int *perror)
 {

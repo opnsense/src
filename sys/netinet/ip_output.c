@@ -724,10 +724,11 @@ sendit:
 			gw = (const struct sockaddr *)dst;
 			ip = mtod(m, struct ip *);
 			if (ret == -2) {
-				struct nhop_object *nh;
+				struct nhop_object storage, *nh;
 				bool direct;
 
-				nh = ip_fib_lookup(m, dst, NHR_NONE, &direct);
+				nh = ip_fib_lookup(m, dst, NHR_NONE, &direct,
+				    &storage);
 				ip_flush_fwdtag(m);
 				if (direct) {
 					if (nh == NULL) {
@@ -1704,18 +1705,18 @@ ip_flush_fwdtag(struct mbuf *m)
 
 /*
  * Resolve a packet's next hop, including policy routing.
- * Without NHR_REF the result is valid in the current network epoch.
+ * With NHR_REF the result is referenced.  Otherwise the result is borrowed
+ * for the current epoch, or constructed in caller-owned storage, which
+ * must not be installed in a route cache or passed to nhop_free().
  * If direct is provided, report whether an explicit interface was selected
  * by a forwarding tag, even if nexthop construction fails.
  */
 struct nhop_object *
 ip_fib_lookup(struct mbuf *m, struct sockaddr_in *dst, uint32_t flags,
-    bool *direct)
+    bool *direct, struct nhop_object *storage)
 {
 	struct ifnet *ifp = NULL;
 	struct ifaddr *ifa;
-	struct nhop_object *nh;
-	int error;
 
 	NET_EPOCH_ASSERT();
 	if (direct != NULL)
@@ -1731,20 +1732,12 @@ ip_fib_lookup(struct mbuf *m, struct sockaddr_in *dst, uint32_t flags,
 			ifa = ifaof_ifpforaddr(sintosa(dst), ifp);
 			if (ifa == NULL)
 				return (NULL);
-			nh = nhop_alloc(M_GETFIB(m), AF_INET);
-			if (nh == NULL)
+			if ((flags & NHR_REF) != 0)
+				storage = NULL;
+			else if (storage == NULL)
 				return (NULL);
-			nhop_set_transmit_ifp(nh, ifp);
-			nhop_set_src(nh, ifa);
-			nhop_set_direct_gw(nh, ifp);
-			nh = nhop_get_nhop(nh, &error);
-			/*
-			 * A finalized nexthop and its dependencies are
-			 * destroyed only after the network epoch ends.
-			 */
-			if (nh != NULL && (flags & NHR_REF) == 0)
-				nhop_free(nh);
-			return (nh);
+			return (nhop_get_direct4(M_GETFIB(m), ifp, ifa,
+			    storage));
 		}
 	}
 

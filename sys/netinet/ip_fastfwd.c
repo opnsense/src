@@ -194,11 +194,12 @@ ip_redir_alloc(struct mbuf *m, struct nhop_object *nh, u_short ip_len,
 
 
 static int
-ip_findroute(struct nhop_object **pnh, struct sockaddr_in *dst, struct mbuf *m)
+ip_findroute(struct nhop_object **pnh, struct sockaddr_in *dst, struct mbuf *m,
+    struct nhop_object *storage)
 {
 	struct nhop_object *nh;
 
-	nh = ip_fib_lookup(m, dst, NHR_NONE, NULL);
+	nh = ip_fib_lookup(m, dst, NHR_NONE, NULL, storage);
 	if (nh == NULL) {
 		IPSTAT_INC(ips_noroute);
 		IPSTAT_INC(ips_cantforward);
@@ -237,7 +238,7 @@ ip_tryforward(struct mbuf *m)
 {
 	struct ip *ip;
 	struct mbuf *m0 = NULL;
-	struct nhop_object *nh = NULL;
+	struct nhop_object storage, *nh = NULL;
 	struct route ro;
 	struct sockaddr_in *dst;
 	const struct sockaddr *gw;
@@ -386,7 +387,7 @@ passin:
 	dst->sin_len = sizeof(*dst);
 	dst->sin_addr = dest;
 	fwdtag = IP_HAS_NEXTHOP(m);
-	if (ip_findroute(&nh, dst, m) != 0)
+	if (ip_findroute(&nh, dst, m, &storage) != 0)
 		return (NULL);	/* icmp unreach already sent */
 
 	/*
@@ -431,7 +432,7 @@ forwardlocal:
 		 */
 		if (fwdtag || dest.s_addr != rtdest.s_addr) {
 			dst->sin_addr = dest;
-			if (ip_findroute(&nh, dst, m) != 0)
+			if (ip_findroute(&nh, dst, m, &storage) != 0)
 				return (NULL);	/* icmp unreach already sent */
 		}
 	}
