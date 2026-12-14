@@ -3221,16 +3221,18 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	struct mii_data *mii = NULL;
 	unsigned int reg;
-	int ret, sfp_ret = 0;
+	int ret;
 
 	*an_restart = 0;
 
 	if (phy_data->port_mode == XGBE_PORT_MODE_SFP) {
 		/* Check SFP signals */
 		axgbe_printf(3, "%s: calling phy detect\n", __func__);
-		sfp_ret = xgbe_phy_sfp_detect(pdata);
-		if (sfp_ret != 0)
-			goto mdio_read;
+		ret = xgbe_phy_sfp_detect(pdata);
+
+		if (ret) {
+			return (XGBE_LINK_UNKNOWN);
+		}
 
 		if (phy_data->sfp_changed) {
 			axgbe_printf(1, "%s: SFP changed observed\n", __func__);
@@ -3289,9 +3291,8 @@ mdio_read:
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	axgbe_printf(1, "%s: link_status reg: 0x%x\n", __func__, reg);
-	/* PCS carrier alone cannot establish the SFP link state. */
 	if (reg & MDIO_STAT1_LSTATUS)
-		return (sfp_ret != 0 ? XGBE_LINK_UNKNOWN : XGBE_LINK_UP);
+		return (XGBE_LINK_UP);
 
 	/* No link, attempt a receiver reset cycle */
 	xgbe_rrc(pdata);
