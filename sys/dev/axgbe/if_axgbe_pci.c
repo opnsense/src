@@ -840,13 +840,15 @@ xgbe_service(void *ctx, int pending)
 {
 	struct xgbe_prv_data *pdata = ctx;
 	struct axgbe_if_softc *sc = (struct axgbe_if_softc *)pdata;
+	int link_status;
 
 	pdata->phy_if.phy_status(pdata);
 
-	if (pdata->phy.link != XGBE_LINK_UNKNOWN) {
-		pdata->phy_link = pdata->phy.link;
+	link_status = pdata->phy_link == XGBE_LINK_UP ?
+	    LINK_STATE_UP : LINK_STATE_DOWN;
+	if (pdata->phy.link != XGBE_LINK_UNKNOWN && pdata->phy_link >= 0 &&
+	    link_status != sc->link_status)
 		axgbe_if_update_admin_status(sc->ctx);
-	}
 
 	mtx_lock(&pdata->timer_mutex);
 	if (pdata->service_enabled)

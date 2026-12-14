@@ -299,7 +299,7 @@ xgbe_i2c_process_interrupts(struct xgbe_prv_data *pdata)
 	unsigned int isr;
 
 	mtx_assert(&pdata->i2c_mutex, MA_OWNED);
-	if (state->op == NULL || pdata->i2c_complete)
+	if (state->op == NULL)
 		return;
 
 	isr = XI2C_IOREAD(pdata, IC_INTR_STAT);
@@ -333,9 +333,9 @@ out:
 
 	if (state->ret || (isr & XGBE_INTR_STOP_DET)) {
 		xgbe_i2c_disable_interrupts(pdata);
-		pdata->i2c_complete = true;
+		state->op = NULL;
 		if (!cold)
-			wakeup_one(&pdata->i2c_complete);
+			wakeup_one(state);
 	}
 }
 
@@ -410,7 +410,6 @@ xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 
 	xgbe_i2c_set_target(pdata, op->target);
 
-	pdata->i2c_complete = false;
 	memset(state, 0, sizeof(*state));
 	state->op = op;
 	state->tx_len = op->len;
@@ -431,22 +430,22 @@ xgbe_i2c_xfer(struct xgbe_prv_data *pdata, struct xgbe_i2c_op *op)
 		/* During boot, service the controller without sleeping. */
 		for (poll = 0; poll < XGBE_I2C_POLL_COUNT; poll++) {
 			xgbe_i2c_process_interrupts(pdata);
-			if (pdata->i2c_complete)
+			if (state->op == NULL)
 				break;
 			DELAY(XGBE_I2C_POLL_DELAY);
 		}
 	} else {
-		/* The interrupt thread publishes completion under i2c_mutex. */
+		/* The interrupt thread clears op under i2c_mutex. */
 		deadline = sbinuptime() + 10 * SBT_1S;
-		while (!pdata->i2c_complete) {
-			ret = msleep_sbt(&pdata->i2c_complete, &pdata->i2c_mutex,
-			    0, "i2c_xfer", deadline, 0, C_ABSOLUTE);
+		while (state->op != NULL) {
+			ret = msleep_sbt(state, &pdata->i2c_mutex, 0, "i2c_xfer",
+			    deadline, 0, C_ABSOLUTE);
 			if (ret != 0)
 				break;
 		}
 	}
 
-	if (!pdata->i2c_complete) {
+	if (state->op != NULL) {
 		axgbe_error("%s: operation timed out\n", __func__);
 		ret = -ETIMEDOUT;
 		goto disable;

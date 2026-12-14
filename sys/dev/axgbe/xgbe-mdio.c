@@ -1389,7 +1389,7 @@ xgbe_phy_status(struct xgbe_prv_data *pdata)
 
 	if (an_restart) {
 		xgbe_phy_config_aneg(pdata);
-		return;
+		goto link_down;
 	}
 
 	if (pdata->phy.link == XGBE_LINK_UP) {
@@ -1414,14 +1414,17 @@ xgbe_phy_status(struct xgbe_prv_data *pdata)
 
 			if (link_aneg) {
 				axgbe_printf(2, "link_aneg case\n");
-				return;
+				goto link_down;
 			}
 		}
 
 		xgbe_phy_status_result(pdata);
 
 	}
+	goto adjust_link;
 
+link_down:
+	pdata->phy.link = XGBE_LINK_DOWN;
 adjust_link:
 	axgbe_printf(2, "%s: Link %d\n", __func__, pdata->phy.link);
 	xgbe_phy_adjust_link(pdata);

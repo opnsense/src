@@ -1606,7 +1606,11 @@ put_mux:
 	if (mux_ret)
 		axgbe_error("I2C error putting SFP MUX\n");
 
-	return (ret != 0 ? ret : mux_ret);
+	if (ret != 0)
+		return (ret);
+
+	/* A fresh module-absent sample is valid even if mux cleanup fails. */
+	return (phy_data->sfp_mod_absent ? 0 : mux_ret);
 }
 
 static int
@@ -3217,20 +3221,16 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	struct mii_data *mii = NULL;
 	unsigned int reg;
-	bool sfp_status_unknown = false;
-	int ret;
+	int ret, sfp_ret = 0;
 
 	*an_restart = 0;
 
 	if (phy_data->port_mode == XGBE_PORT_MODE_SFP) {
 		/* Check SFP signals */
 		axgbe_printf(3, "%s: calling phy detect\n", __func__);
-		ret = xgbe_phy_sfp_detect(pdata);
-
-		if (ret) {
-			sfp_status_unknown = true;
+		sfp_ret = xgbe_phy_sfp_detect(pdata);
+		if (sfp_ret != 0)
 			goto mdio_read;
-		}
 
 		if (phy_data->sfp_changed) {
 			axgbe_printf(1, "%s: SFP changed observed\n", __func__);
@@ -3289,10 +3289,9 @@ mdio_read:
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	reg = XMDIO_READ(pdata, MDIO_MMD_PCS, MDIO_STAT1);
 	axgbe_printf(1, "%s: link_status reg: 0x%x\n", __func__, reg);
-	if (reg & MDIO_STAT1_LSTATUS) {
-		/* PCS carrier alone cannot establish the SFP link state. */
-		return (sfp_status_unknown ? XGBE_LINK_UNKNOWN : XGBE_LINK_UP);
-	}
+	/* PCS carrier alone cannot establish the SFP link state. */
+	if (reg & MDIO_STAT1_LSTATUS)
+		return (sfp_ret != 0 ? XGBE_LINK_UNKNOWN : XGBE_LINK_UP);
 
 	/* No link, attempt a receiver reset cycle */
 	xgbe_rrc(pdata);
