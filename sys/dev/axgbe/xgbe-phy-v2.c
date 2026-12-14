@@ -894,6 +894,7 @@ xgbe_phy_sfp_phy_settings(struct xgbe_prv_data *pdata)
 	case XGBE_SFP_BASE_1000_SX:
 	case XGBE_SFP_BASE_1000_LX:
 	case XGBE_SFP_BASE_1000_CX:
+	case XGBE_SFP_BASE_1000_BX:
 		pdata->phy.speed = SPEED_UNKNOWN;
 		pdata->phy.duplex = DUPLEX_UNKNOWN;
 		pdata->phy.autoneg = AUTONEG_ENABLE;
@@ -911,7 +912,6 @@ xgbe_phy_sfp_phy_settings(struct xgbe_prv_data *pdata)
 				XGBE_SET_SUP(&pdata->phy, 1000baseX_Full);
 		}
 		break;
-	case XGBE_SFP_BASE_1000_BX:
 	case XGBE_SFP_BASE_PX:
 		pdata->phy.speed = SPEED_1000;
 		pdata->phy.duplex = DUPLEX_FULL;
@@ -2189,6 +2189,7 @@ xgbe_phy_an_advertising(struct xgbe_prv_data *pdata, struct xgbe_phy *dphy)
 		case XGBE_SFP_BASE_1000_SX:
 		case XGBE_SFP_BASE_1000_LX:
 		case XGBE_SFP_BASE_1000_CX:
+		case XGBE_SFP_BASE_1000_BX:
 			XGBE_SET_ADV(dphy, 1000baseKX_Full);
 			break;
 		default:
@@ -2230,6 +2231,7 @@ xgbe_phy_an_sfp_mode(struct xgbe_phy_data *phy_data)
 	case XGBE_SFP_BASE_1000_SX:
 	case XGBE_SFP_BASE_1000_LX:
 	case XGBE_SFP_BASE_1000_CX:
+	case XGBE_SFP_BASE_1000_BX:
 		return (XGBE_AN_MODE_CL37);
 	default:
 		return (XGBE_AN_MODE_NONE);
