@@ -1748,6 +1748,7 @@ xgbe_phy_sfp_mod_absent(struct xgbe_prv_data *pdata)
 	xgbe_phy_free_phy_device(pdata);
 
 	phy_data->sfp_mod_absent = 1;
+	phy_data->sfp_changed = 0;
 	phy_data->sfp_phy_avail = 0;
 	memset(&phy_data->sfp_eeprom, 0, sizeof(phy_data->sfp_eeprom));
 }
