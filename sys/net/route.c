@@ -635,10 +635,16 @@ rt_addrmsg(int cmd, struct ifaddr *ifa, int fibnum)
 #ifdef INET6
 	if (sa->sa_family == AF_INET6) {
 		char addrstr[INET6_ADDRSTRLEN];
-		char strbuf[INET6_ADDRSTRLEN + 12];
+		char strbuf[INET6_ADDRSTRLEN +
+		    sizeof("address= autoconf=0 temporary=0")];
+		int flags;
 
+		flags = ((struct in6_ifaddr *)ifa)->ia6_flags;
 		ip6_sprintf(addrstr, IFA_IN6(ifa));
-		snprintf(strbuf, sizeof(strbuf), "address=%s", addrstr);
+		snprintf(strbuf, sizeof(strbuf),
+		    "address=%s autoconf=%d temporary=%d", addrstr,
+		    !!(flags & IN6_IFF_AUTOCONF),
+		    !!(flags & IN6_IFF_TEMPORARY));
 		devctl_notify("IFNET", ifp->if_xname,
 		    (cmd == RTM_ADD) ? "ADDR_ADD" : "ADDR_DEL", strbuf);
 	}
