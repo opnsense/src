@@ -375,6 +375,7 @@ axgbe_miibus_statchg(device_t dev)
 	    (if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
 		return;
 
+	/* Leave the accepted link state to xgbe_phy_adjust_link(). */
 	if ((mii->mii_media_status & (IFM_ACTIVE | IFM_AVALID)) ==
 	    (IFM_ACTIVE | IFM_AVALID)) {
 
@@ -393,7 +394,7 @@ axgbe_miibus_statchg(device_t dev)
 			break;
 		}
 	} else
-		pdata->phy_link = 0;
+		pdata->phy.link = XGBE_LINK_DOWN;
 
 	bmsr = axgbe_miibus_readreg(pdata->dev, pdata->mdio_addr, MII_BMSR);
 	if (bmsr & BMSR_ANEG) {
@@ -1702,6 +1703,9 @@ axgbe_pci_stop(if_ctx_t ctx)
 
 	hw_if->disable_tx(pdata);
 	hw_if->disable_rx(pdata);
+
+	if (pdata->phy_if.phy_impl.toggle_led != NULL)
+		pdata->phy_if.phy_impl.toggle_led(pdata, XGBE_SFP_LED_OFF);
 
 	ret = hw_if->exit(pdata);
 	if (ret)
