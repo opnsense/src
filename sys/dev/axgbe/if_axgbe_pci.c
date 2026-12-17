@@ -1704,9 +1704,6 @@ axgbe_pci_stop(if_ctx_t ctx)
 	hw_if->disable_tx(pdata);
 	hw_if->disable_rx(pdata);
 
-	if (pdata->phy_if.phy_impl.toggle_led != NULL)
-		pdata->phy_if.phy_impl.toggle_led(pdata, XGBE_SFP_LED_OFF);
-
 	ret = hw_if->exit(pdata);
 	if (ret)
 		axgbe_error("%s: exit error %d\n", __func__, ret);
