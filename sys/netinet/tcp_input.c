@@ -840,8 +840,6 @@ findpcb:
 			    next_hop6.sin6_port ? ntohs(next_hop6.sin6_port) :
 			    th->th_dport, lookupflag, m->m_pkthdr.rcvif);
 		}
-		/* Remove the tag from the packet. We don't need it anymore. */
-		ip_flush_fwdtag(m);
 	} else if (isipv6) {
 		inp = in6_pcblookup_mbuf(&V_tcbinfo, &ip6->ip6_src,
 		    th->th_sport, &ip6->ip6_dst, th->th_dport, lookupflag,
@@ -871,8 +869,6 @@ findpcb:
 			    next_hop.sin_port ? ntohs(next_hop.sin_port) :
 			    th->th_dport, lookupflag, m->m_pkthdr.rcvif);
 		}
-		/* Remove the tag from the packet. We don't need it anymore. */
-		ip6_flush_fwdtag(m);
 	} else
 		inp = in_pcblookup_mbuf(&V_tcbinfo, ip->ip_src,
 		    th->th_sport, ip->ip_dst, th->th_dport, lookupflag,

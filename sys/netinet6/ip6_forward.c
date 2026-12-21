@@ -378,6 +378,7 @@ routed:
 
 		m->m_flags |= M_SKIP_FIREWALL;
 		ip6_flush_fwdtag(m);
+		type = 0;
 		if (nh)
 			NH_FREE(nh);
 		if (!nifp)

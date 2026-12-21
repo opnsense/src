@@ -205,17 +205,19 @@ again:
 			    IPFW_ARGS_NH6PTR));
 			MPASS((args.flags & (IPFW_ARGS_NH4 |
 			    IPFW_ARGS_NH4PTR)) == 0);
-			struct sockaddr_in6 *sa6;
+			struct sockaddr_in6 sa6buf = { 0 }, *sa6;
 
-			sa6 = satosin6(args.next_hop);
 			if (args.flags & IPFW_ARGS_NH6) {
+				sa6 = &sa6buf;
 				sa6->sin6_family = AF_INET6;
 				sa6->sin6_len = sizeof(*sa6);
 				sa6->sin6_addr = args.hopstore6.sin6_addr;
 				sa6->sin6_port = args.hopstore6.sin6_port;
 				sa6->sin6_scope_id =
 				    args.hopstore6.sin6_scope_id;
-			}
+			} else
+				sa6 = args.next_hop6;
+
 			if (ip6_set_fwdtag(*m0, sa6, NULL)) {
 				ret = PFIL_DROPPED;
 				break;
