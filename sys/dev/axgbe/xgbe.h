@@ -1282,7 +1282,6 @@ struct xgbe_prv_data {
 	/* I2C support */
 	struct xgbe_i2c i2c;
 	struct mtx i2c_mutex;
-	bool i2c_complete;
 
 	unsigned int lpm_ctrl;		/* CTRL1 for resume */
 	unsigned int an_cdr_track_early;
