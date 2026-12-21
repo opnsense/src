@@ -9321,6 +9321,20 @@ pf_route(struct pf_krule *r, struct ifnet *oifp,
 		goto bad;
 	}
 
+	/*
+	 * Bind to the correct interface if we're if-bound. We don't know which
+	 * interface that will be until here, so we've inserted the state
+	 * on V_pf_all. Fix that now.
+	 */
+	if (s != NULL && s->kif == V_pfi_all && r->rule_flag & PFRULE_IFBOUND) {
+		/* Verify that we're here because of BOUND_IFACE */
+		MPASS(r->rt == PF_REPLYTO || (pd->af != pd->naf && s->direction == PF_IN));
+		s->kif = ifp->if_pf_kif;
+		if (pd->act.rt == PF_REPLYTO) {
+			s->orig_kif = oifp->if_pf_kif;
+		}
+	}
+
 	if (V_pf_share_forward) {
 		switch (pd->act.rt_af) {
 #ifdef INET
@@ -9345,20 +9359,6 @@ pf_route(struct pf_krule *r, struct ifnet *oifp,
 
 	/* do not mangle the IP header until hardcoded send path is used */
 	ip->ip_ttl -= IPTTLDEC;
-
-	/*
-	 * Bind to the correct interface if we're if-bound. We don't know which
-	 * interface that will be until here, so we've inserted the state
-	 * on V_pf_all. Fix that now.
-	 */
-	if (s != NULL && s->kif == V_pfi_all && r->rule_flag & PFRULE_IFBOUND) {
-		/* Verify that we're here because of BOUND_IFACE */
-		MPASS(r->rt == PF_REPLYTO || (pd->af != pd->naf && s->direction == PF_IN));
-		s->kif = ifp->if_pf_kif;
-		if (pd->act.rt == PF_REPLYTO) {
-			s->orig_kif = oifp->if_pf_kif;
-		}
-	}
 
 	if (r->rt == PF_DUPTO || (pd->af != pd->naf && s->direction == PF_IN))
 		skip_test = true;
@@ -9693,6 +9693,20 @@ pf_route6(struct pf_krule *r, struct ifnet *oifp,
 		goto bad;
 	}
 
+	/*
+	 * Bind to the correct interface if we're if-bound. We don't know which
+	 * interface that will be until here, so we've inserted the state
+	 * on V_pf_all. Fix that now.
+	 */
+	if (s != NULL && s->kif == V_pfi_all && r->rule_flag & PFRULE_IFBOUND) {
+		/* Verify that we're here because of BOUND_IFACE */
+		MPASS(r->rt == PF_REPLYTO || (pd->af != pd->naf && s->direction == PF_IN));
+		s->kif = ifp->if_pf_kif;
+		if (pd->act.rt == PF_REPLYTO) {
+			s->orig_kif = oifp->if_pf_kif;
+		}
+	}
+
 	if (V_pf_share_forward6) {
 		if (!IP6_HAS_NEXTHOP(m0)) {
 			if (ip6_set_fwdtag(m0, &dst, ifp)) {
@@ -9709,20 +9723,6 @@ pf_route6(struct pf_krule *r, struct ifnet *oifp,
 
 	/* do not mangle the IP header until hardcoded send path is used */
 	ip6->ip6_hlim -= IPV6_HLIMDEC;
-
-	/*
-	 * Bind to the correct interface if we're if-bound. We don't know which
-	 * interface that will be until here, so we've inserted the state
-	 * on V_pf_all. Fix that now.
-	 */
-	if (s != NULL && s->kif == V_pfi_all && r->rule_flag & PFRULE_IFBOUND) {
-		/* Verify that we're here because of BOUND_IFACE */
-		MPASS(r->rt == PF_REPLYTO || (pd->af != pd->naf && s->direction == PF_IN));
-		s->kif = ifp->if_pf_kif;
-		if (pd->act.rt == PF_REPLYTO) {
-			s->orig_kif = oifp->if_pf_kif;
-		}
-	}
 
 	if (r->rt == PF_DUPTO || (pd->af != pd->naf && s->direction == PF_IN))
 		skip_test = true;
