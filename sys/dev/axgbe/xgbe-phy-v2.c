@@ -1195,6 +1195,7 @@ static int
 xgbe_phy_find_phy_device(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
+	struct mii_data *mii;
 	int ret;
 
 	axgbe_printf(2, "%s: phydev %d phydev_mode %d sfp_phy_avail %d phy_id "
@@ -1239,9 +1240,23 @@ xgbe_phy_find_phy_device(struct xgbe_prv_data *pdata)
 		return (ret);
 	axgbe_printf(2, "Get phy_id 0x%08x\n", phy_data->phy_id);
 
-	phy_data->phydev = 1;
 	xgbe_phy_external_phy_quirks(pdata);
 
+	if (phy_data->port_mode == XGBE_PORT_MODE_SFP &&
+	    phy_data->sfp_base == XGBE_SFP_BASE_1000_T) {
+		if (pdata->axgbe_miibus == NULL)
+			return (-ENXIO);
+		mii = device_get_softc(pdata->axgbe_miibus);
+		if (mii == NULL || mii->mii_media.ifm_cur == NULL)
+			return (-ENXIO);
+
+		/* Apply the selected copper media after programming the PHY. */
+		ret = mii_mediachg(mii);
+		if (ret != 0)
+			return (-ret);
+	}
+
+	phy_data->phydev = 1;
 	return (0);
 }
 
@@ -3257,6 +3272,7 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	struct mii_data *mii = NULL;
 	unsigned int reg;
+	bool sfp_1000_t = false, sfp_mii;
 	int ret;
 
 	*an_restart = 0;
@@ -3265,6 +3281,7 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 		/* Check SFP signals */
 		axgbe_printf(3, "%s: calling phy detect\n", __func__);
 		ret = xgbe_phy_sfp_detect(pdata);
+		sfp_1000_t = phy_data->sfp_base == XGBE_SFP_BASE_1000_T;
 
 		/* Do newbus work after releasing SFP communications ownership. */
 		if (ret == 0)
@@ -3279,7 +3296,14 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 			return (XGBE_LINK_DOWN);
 		}
 
-		if (phy_data->sfp_mod_absent || phy_data->sfp_rx_los) {
+		/*
+		 * A copper module can assert RX_LOS while the RJ45 link is
+		 * down. Keep servicing its PHY so it can retry negotiation.
+		 */
+		sfp_mii = sfp_1000_t && phy_data->phydev &&
+		    pdata->axgbe_miibus != NULL;
+		if (phy_data->sfp_mod_absent ||
+		    (phy_data->sfp_rx_los && !sfp_mii)) {
 			axgbe_printf(1, "%s: SFP absent 0x%x & sfp_rx_los 0x%x\n",
 			    __func__, phy_data->sfp_mod_absent,
 			    phy_data->sfp_rx_los);
@@ -3311,13 +3335,19 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 		    "autoneg %#x\n", __func__, pdata->phy.speed,
 		    pdata->phy.duplex, pdata->phy.link, pdata->phy.autoneg);
 		ret = xgbe_phy_mii_read(pdata, pdata->mdio_addr, MII_BMSR);
+		if (sfp_1000_t && ret < 0)
+			return (XGBE_LINK_UNKNOWN);
 		ret = (ret < 0) ? ret : (ret & BMSR_ACOMP);
-		axgbe_printf(2, "Link: BMCR returned %d\n", ret);
+		axgbe_printf(2, "Link: BMSR autoneg status %d\n", ret);
 		if ((pdata->phy.autoneg == AUTONEG_ENABLE) && !ret)
 			return (XGBE_LINK_DOWN);
 
 		if (pdata->phy.link)
 			return (XGBE_LINK_UP);
+
+		/* The host-facing PCS can have carrier with the RJ45 link down. */
+		if (sfp_1000_t)
+			return (XGBE_LINK_DOWN);
 
 		xgbe_rrc(pdata);
 	}
