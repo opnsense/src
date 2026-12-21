@@ -35,6 +35,7 @@
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#include <sys/proc.h>
 #include <sys/rman.h>
 #include <sys/smp.h>
 #include <sys/socket.h>
@@ -75,6 +76,7 @@ static int axgbe_device_detach(device_t);
 static int axgbe_if_attach_pre(if_ctx_t);
 static int axgbe_if_attach_post(if_ctx_t);
 static int axgbe_if_detach(if_ctx_t);
+static int axgbe_if_power_prepare(if_ctx_t, enum iflib_power_event);
 static void axgbe_if_stop(if_ctx_t);
 static void axgbe_if_init(if_ctx_t);
 
@@ -219,6 +221,7 @@ static device_method_t axgbe_if_methods[] = {
 	DEVMETHOD(ifdi_attach_pre, axgbe_if_attach_pre),
 	DEVMETHOD(ifdi_attach_post, axgbe_if_attach_post),
 	DEVMETHOD(ifdi_detach, axgbe_if_detach),
+	DEVMETHOD(ifdi_power_prepare, axgbe_if_power_prepare),
 	DEVMETHOD(ifdi_init, axgbe_if_init),
 	DEVMETHOD(ifdi_stop, axgbe_if_stop),
 	DEVMETHOD(ifdi_msix_intr_assign, axgbe_if_msix_intr_assign),
@@ -1637,6 +1640,26 @@ axgbe_if_detach(if_ctx_t ctx)
 
 	return (0);
 } /* axgbe_if_detach */
+
+static int
+axgbe_if_power_prepare(if_ctx_t ctx, enum iflib_power_event event)
+{
+	struct axgbe_if_softc *sc = iflib_get_softc(ctx);
+	struct xgbe_prv_data *pdata = &sc->pdata;
+
+	if (event != IFLIB_POWER_SHUTDOWN ||
+	    pdata->phy_if.phy_impl.toggle_led == NULL)
+		return (0);
+
+	/* Draining PHY work and driving the LED over I2C can sleep. */
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+	xgbe_stop_timers(pdata);
+	pdata->phy_if.phy_impl.toggle_led(pdata, XGBE_SFP_LED_OFF);
+
+	return (0);
+}
 
 static int
 axgbe_pci_init(struct xgbe_prv_data *pdata)
