@@ -260,7 +260,9 @@ passin:
 		/*
 		 * Redo route lookup with new destination address
 		 */
-		if (!nnifp && ip6_findroute(&nh, &dst, m) != 0) {
+		if (nnifp)
+			nh = NULL;
+		else if (ip6_findroute(&nh, &dst, m) != 0) {
 			m = NULL;
 			goto dropout;
 		}

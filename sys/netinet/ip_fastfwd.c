@@ -437,7 +437,9 @@ forwardlocal:
 		if (!ip_get_fwdtag(m, &ndst, &nnifp)) {
 			dest.s_addr = ndst.sin_addr.s_addr;
 		}
-		if (!nnifp && dest.s_addr != rtdest.s_addr &&
+		if (nnifp)
+			nh = NULL;
+		else if ((!nh || dest.s_addr != rtdest.s_addr) &&
 		    ip_findroute(&nh, dest, m) != 0)
 			return (NULL);	/* icmp unreach already sent */
 		nifp = nnifp ? nnifp : nh->nh_ifp;
