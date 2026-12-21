@@ -71,6 +71,7 @@ static int axgbe_sph_enable;
 
 /* Function prototypes */
 static void *axgbe_register(device_t);
+static int axgbe_device_detach(device_t);
 static int axgbe_if_attach_pre(if_ctx_t);
 static int axgbe_if_attach_post(if_ctx_t);
 static int axgbe_if_detach(if_ctx_t);
@@ -187,7 +188,7 @@ static device_method_t ax_methods[] = {
 	DEVMETHOD(device_register, axgbe_register),
 	DEVMETHOD(device_probe, iflib_device_probe),
 	DEVMETHOD(device_attach, iflib_device_attach),
-	DEVMETHOD(device_detach, iflib_device_detach),
+	DEVMETHOD(device_detach, axgbe_device_detach),
 
 	/* MII interface */
 	DEVMETHOD(miibus_readreg, axgbe_miibus_readreg),
@@ -312,6 +313,21 @@ axgbe_register(device_t dev)
 	}
 
 	return (&axgbe_sctx_init);
+}
+
+static int
+axgbe_device_detach(device_t dev)
+{
+	struct axgbe_if_softc *sc = iflib_get_softc(device_get_softc(dev));
+	int error;
+
+	bus_topo_assert();
+	/* Block SFP child changes even if iflib drops Giant during detach. */
+	sc->pdata.detaching = true;
+	error = iflib_device_detach(dev);
+	if (error != 0)
+		sc->pdata.detaching = false;
+	return (error);
 }
 
 /* MII Interface Functions */

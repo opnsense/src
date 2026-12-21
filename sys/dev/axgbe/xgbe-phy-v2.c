@@ -1032,18 +1032,23 @@ xgbe_phy_sfp_bit_rate(struct xgbe_sfp_eeprom *sfp_eeprom,
 		(sfp_base[XGBE_SFP_BASE_BR] <= max));
 }
 
-static void
+static int
 xgbe_phy_free_phy_device(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
+	int ret;
 
-	if (phy_data->phydev)
-		phy_data->phydev = 0;
-
+	bus_topo_assert();
 	if (pdata->axgbe_miibus != NULL) {
-		device_delete_child(pdata->dev, pdata->axgbe_miibus);
+		ret = device_delete_child(pdata->dev, pdata->axgbe_miibus);
+		if (ret != 0)
+			return (ret);
 		pdata->axgbe_miibus = NULL;
 	}
+
+	phy_data->phydev = 0;
+	phy_data->sfp_phy_avail = 0;
+	return (0);
 }
 
 static bool
@@ -1246,28 +1251,15 @@ xgbe_phy_sfp_external_phy(struct xgbe_prv_data *pdata)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	int ret;
 
-	axgbe_printf(3, "%s: sfp_changed: 0x%x\n", __func__,
-	    phy_data->sfp_changed);
-	if (!phy_data->sfp_phy_retries && !phy_data->sfp_changed)
-		return;
-
-	phy_data->sfp_phy_avail = 0;
-
 	if (phy_data->sfp_base != XGBE_SFP_BASE_1000_T)
 		return;
 
-	/* Check access to the PHY by reading CTRL1 */
-	ret = xgbe_phy_i2c_mii_read(pdata, MII_BMCR);
-	if (ret < 0) {
-		phy_data->sfp_phy_retries++;
-		if (phy_data->sfp_phy_retries >= XGBE_SFP_PHY_RETRY_MAX)
-			phy_data->sfp_phy_retries = 0;
-		axgbe_printf(1, "%s: ext phy fail %d. retrying.\n", __func__, ret);
-		return;
-	}
+	/* Check access to the PHY by reading CTRL1. */
+	ret = xgbe_phy_mii_read(pdata, pdata->mdio_addr, MII_BMCR);
+	if (ret < 0)
+		goto retry;
 
 	/* Successfully accessed the PHY */
-	phy_data->sfp_phy_avail = 1;
 	axgbe_printf(3, "Successfully accessed External PHY\n");
 
 	/* Attach external PHY to the miibus */
@@ -1276,9 +1268,57 @@ xgbe_phy_sfp_external_phy(struct xgbe_prv_data *pdata)
 		(ifm_stat_cb_t)axgbe_ifmedia_sts, BMSR_DEFCAPMASK,
 		pdata->mdio_addr, MII_OFFSET_ANY, MIIF_FORCEANEG);
 
-	if (ret) {
+	if (ret != 0) {
 		axgbe_error("mii attach failed with err=(%d)\n", ret);
+		goto retry;
 	}
+
+	phy_data->sfp_phy_avail = 1;
+	phy_data->sfp_phy_retries = 0;
+	/* Restart negotiation even if this PHY attached on a later poll. */
+	phy_data->sfp_changed = 1;
+	return;
+
+retry:
+	if (++phy_data->sfp_phy_retries >= XGBE_SFP_PHY_RETRY_MAX)
+		phy_data->sfp_phy_retries = 0;
+	axgbe_printf(1, "%s: external PHY probe failed (%d)\n", __func__, ret);
+}
+
+static int
+xgbe_phy_sfp_update_miibus(struct xgbe_prv_data *pdata)
+{
+	struct xgbe_phy_data *phy_data = pdata->phy_data;
+	int ret = 0;
+
+	if (!phy_data->sfp_changed && !phy_data->sfp_phy_retries &&
+	    (!phy_data->sfp_mod_absent || pdata->axgbe_miibus == NULL))
+		return (0);
+
+	bus_topo_lock();
+	if (pdata->detaching) {
+		bus_topo_unlock();
+		return (ENXIO);
+	}
+
+	/* MII probing can sleep and drop Giant. Pin the parent until done. */
+	device_busy(pdata->dev);
+	if (phy_data->sfp_changed || phy_data->sfp_mod_absent) {
+		ret = xgbe_phy_free_phy_device(pdata);
+		if (ret != 0) {
+			axgbe_printf(1, "miibus removal failed (%d)\n", ret);
+			/* Confirmed absence still means link down. */
+			if (phy_data->sfp_mod_absent)
+				ret = 0;
+			goto out;
+		}
+	}
+	if (!phy_data->sfp_mod_absent)
+		xgbe_phy_sfp_external_phy(pdata);
+out:
+	device_unbusy(pdata->dev);
+	bus_topo_unlock();
+	return (ret);
 }
 
 static bool
@@ -1543,17 +1583,15 @@ xgbe_phy_sfp_read_eeprom(struct xgbe_prv_data *pdata)
 		goto put;
 	}
 
-	/* Check for an added or changed SFP */
+	/* Keep the change pending until the link poll processes it. */
 	if (memcmp(&phy_data->sfp_eeprom, &sfp_eeprom, sizeof(sfp_eeprom))) {
 		phy_data->sfp_changed = 1;
 
 		xgbe_phy_sfp_eeprom_info(pdata, &sfp_eeprom);
 
 		memcpy(&phy_data->sfp_eeprom, &sfp_eeprom, sizeof(sfp_eeprom));
-
-		xgbe_phy_free_phy_device(pdata);
-	} else
-		phy_data->sfp_changed = 0;
+		phy_data->sfp_phy_retries = 0;
+	}
 
 put:
 	xgbe_phy_sfp_put_mux(pdata);
@@ -1745,10 +1783,10 @@ xgbe_phy_sfp_mod_absent(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 
-	xgbe_phy_free_phy_device(pdata);
-
 	phy_data->sfp_mod_absent = 1;
+	phy_data->sfp_changed = 0;
 	phy_data->sfp_phy_avail = 0;
+	phy_data->sfp_phy_retries = 0;
 	memset(&phy_data->sfp_eeprom, 0, sizeof(phy_data->sfp_eeprom));
 }
 
@@ -1799,8 +1837,6 @@ xgbe_phy_sfp_detect(struct xgbe_prv_data *pdata)
 	}
 
 	xgbe_phy_sfp_parse_eeprom(pdata);
-
-	xgbe_phy_sfp_external_phy(pdata);
 
 phy_settings:
 	xgbe_phy_sfp_phy_settings(pdata);
@@ -3232,11 +3268,14 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 		if (ret != 0)
 			return (XGBE_LINK_UNKNOWN);
 
+		/* Do newbus work after releasing SFP communications ownership. */
+		ret = xgbe_phy_sfp_update_miibus(pdata);
 		if (ret != 0)
 			return (XGBE_LINK_UNKNOWN);
 
 		if (phy_data->sfp_changed) {
 			axgbe_printf(1, "%s: SFP changed observed\n", __func__);
+			phy_data->sfp_changed = 0;
 			*an_restart = 1;
 			return (XGBE_LINK_DOWN);
 		}
@@ -3716,9 +3755,6 @@ xgbe_phy_stop(struct xgbe_prv_data *pdata)
 
 	xgbe_sfp_toggle_led(pdata, XGBE_SFP_LED_OFF);
 
-	/* If we have an external PHY, free it */
-	xgbe_phy_free_phy_device(pdata);
-
 	/* Reset SFP data */
 	xgbe_phy_sfp_reset(phy_data);
 	xgbe_phy_sfp_mod_absent(pdata);
@@ -3778,7 +3814,7 @@ xgbe_phy_start(struct xgbe_prv_data *pdata)
 		axgbe_printf(1, "Checking GPIO expander validity\n");
 		xgbe_phy_validate_gpio_expander(pdata);
 
-		phy_data->sfp_phy_retries = 0;
+		/* The service task will attach the module's external PHY. */
 		xgbe_phy_sfp_detect(pdata);
 		break;
 	default:
