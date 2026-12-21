@@ -35,6 +35,7 @@
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#include <sys/proc.h>
 #include <sys/rman.h>
 #include <sys/smp.h>
 #include <sys/socket.h>
@@ -75,6 +76,7 @@ static int axgbe_device_detach(device_t);
 static int axgbe_if_attach_pre(if_ctx_t);
 static int axgbe_if_attach_post(if_ctx_t);
 static int axgbe_if_detach(if_ctx_t);
+static int axgbe_if_shutdown(if_ctx_t);
 static void axgbe_if_stop(if_ctx_t);
 static void axgbe_if_init(if_ctx_t);
 
@@ -189,6 +191,7 @@ static device_method_t ax_methods[] = {
 	DEVMETHOD(device_probe, iflib_device_probe),
 	DEVMETHOD(device_attach, iflib_device_attach),
 	DEVMETHOD(device_detach, axgbe_device_detach),
+	DEVMETHOD(device_shutdown, iflib_device_shutdown),
 
 	/* MII interface */
 	DEVMETHOD(miibus_readreg, axgbe_miibus_readreg),
@@ -216,6 +219,7 @@ static device_method_t axgbe_if_methods[] = {
 	DEVMETHOD(ifdi_attach_pre, axgbe_if_attach_pre),
 	DEVMETHOD(ifdi_attach_post, axgbe_if_attach_post),
 	DEVMETHOD(ifdi_detach, axgbe_if_detach),
+	DEVMETHOD(ifdi_shutdown, axgbe_if_shutdown),
 	DEVMETHOD(ifdi_init, axgbe_if_init),
 	DEVMETHOD(ifdi_stop, axgbe_if_stop),
 	DEVMETHOD(ifdi_msix_intr_assign, axgbe_if_msix_intr_assign),
@@ -1626,6 +1630,25 @@ axgbe_if_detach(if_ctx_t ctx)
 
 	return (0);
 } /* axgbe_if_detach */
+
+static int
+axgbe_if_shutdown(if_ctx_t ctx)
+{
+	struct axgbe_if_softc *sc = iflib_get_softc(ctx);
+	struct xgbe_prv_data *pdata = &sc->pdata;
+
+	if (pdata->phy_if.phy_impl.toggle_led == NULL)
+		return (0);
+
+	/* Draining PHY work and driving the LED over I2C can sleep. */
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+	xgbe_stop_timers(pdata);
+	pdata->phy_if.phy_impl.toggle_led(pdata, XGBE_SFP_LED_OFF);
+
+	return (0);
+}
 
 static void
 axgbe_pci_init(struct xgbe_prv_data *pdata)
