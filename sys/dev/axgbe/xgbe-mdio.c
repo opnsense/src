@@ -1070,20 +1070,12 @@ static void
 xgbe_phy_print_status(struct xgbe_prv_data *pdata)
 {
 	if (pdata->phy.link) {
-		if (pdata->phy.speed & SPEED_10000)
-			pdata->phy_if.phy_impl.toggle_led(pdata,
-				XGBE_SFP_LED_HI);
-		else
-			pdata->phy_if.phy_impl.toggle_led(pdata,
-				XGBE_SFP_LED_LOW);
-
 		axgbe_printf(0,
 		    "Link is UP - %s/%s - flow control %s\n",
 		    xgbe_phy_speed_string(pdata->phy.speed),
 		    pdata->phy.duplex == DUPLEX_FULL ? "Full" : "Half",
 		    xgbe_phy_fc_string(pdata));
 	} else {
-		pdata->phy_if.phy_impl.toggle_led(pdata, XGBE_SFP_LED_OFF);
 		axgbe_printf(0, "Link is DOWN\n");
 	}
 }
@@ -1362,6 +1354,7 @@ xgbe_phy_status_result(struct xgbe_prv_data *pdata)
 static void
 xgbe_phy_status(struct xgbe_prv_data *pdata)
 {
+	enum xgbe_led_mode led_mode;
 	bool link_aneg;
 	int an_restart;
 
@@ -1428,6 +1421,14 @@ link_down:
 adjust_link:
 	axgbe_printf(2, "%s: Link %d\n", __func__, pdata->phy.link);
 	xgbe_phy_adjust_link(pdata);
+
+	if (pdata->phy_if.phy_impl.toggle_led != NULL) {
+		led_mode = XGBE_SFP_LED_OFF;
+		if (pdata->phy_link == XGBE_LINK_UP)
+			led_mode = pdata->phy_speed == SPEED_10000 ?
+			    XGBE_SFP_LED_HI : XGBE_SFP_LED_LOW;
+		pdata->phy_if.phy_impl.toggle_led(pdata, led_mode);
+	}
 }
 
 static void
