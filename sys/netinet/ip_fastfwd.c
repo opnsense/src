@@ -489,8 +489,8 @@ passout:
 
 	/* Handle redirect case. */
 	redest.s_addr = 0;
-	if (V_ipsendredirects && osrc.s_addr == ip->ip_src.s_addr &&
-	    nifp == m->m_pkthdr.rcvif)
+	if (nh && V_ipsendredirects && osrc.s_addr == ip->ip_src.s_addr &&
+	    nh->nh_ifp == nifp && nifp == m->m_pkthdr.rcvif)
 		mcopy = ip_redir_alloc(m, nh, ip_len, &osrc, &redest);
 
 	/*
