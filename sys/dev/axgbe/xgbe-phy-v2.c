@@ -381,7 +381,10 @@ struct xgbe_phy_data {
 	enum xgbe_port_mode port_mode;
 
 	unsigned int port_id;
-	unsigned int led_avail;
+	enum xgbe_led_mode led_mode;
+	bool led_avail;
+	bool led_detected;
+	bool led_mode_valid;
 
 	unsigned int port_speeds;
 
@@ -610,7 +613,8 @@ xgbe_sfp_toggle_led(struct xgbe_prv_data *pdata, enum xgbe_led_mode mode)
 	uint8_t state = 0;
 	int ret = 0;
 
-	if (!phy_data->led_avail)
+	if (!phy_data->led_avail ||
+	    (phy_data->led_mode_valid && phy_data->led_mode == mode))
 		return;
 
 	ret = xgbe_phy_get_comm_ownership(pdata);
@@ -619,11 +623,12 @@ xgbe_sfp_toggle_led(struct xgbe_prv_data *pdata, enum xgbe_led_mode mode)
 
 	ret = xgbe_phy_i2c_read_single(pdata, XGBE_IO_ADDRESS_PCF8574A,
 				       &state, sizeof(state));
-	if (ret == -ENOTCONN)
-		phy_data->led_avail = 0;
-
-	if (ret)
+	if (ret) {
+		if (ret == -ENOTCONN && !phy_data->led_detected)
+			phy_data->led_avail = false;
 		goto put;
+	}
+	phy_data->led_detected = true;
 
 	switch (mode) {
 	case XGBE_SFP_LED_OFF:
@@ -641,8 +646,11 @@ xgbe_sfp_toggle_led(struct xgbe_prv_data *pdata, enum xgbe_led_mode mode)
 		break;
 	}
 
-	xgbe_phy_i2c_write(pdata, XGBE_IO_ADDRESS_PCF8574A,
-			   &state, sizeof(state));
+	ret = xgbe_phy_i2c_write(pdata, XGBE_IO_ADDRESS_PCF8574A,
+	    &state, sizeof(state));
+	phy_data->led_mode_valid = ret == 0;
+	if (phy_data->led_mode_valid)
+		phy_data->led_mode = mode;
 
 put:
 	xgbe_phy_put_comm_ownership(pdata);
@@ -3374,7 +3382,7 @@ xgbe_phy_sfp_led_setup(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 
-	phy_data->led_avail = 1;
+	phy_data->led_avail = true;
 	xgbe_sfp_toggle_led(pdata, XGBE_SFP_LED_OFF);
 }
 
