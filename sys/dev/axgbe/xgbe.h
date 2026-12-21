@@ -1290,6 +1290,7 @@ struct xgbe_prv_data {
 	uint64_t features;
 
 	device_t axgbe_miibus;
+	bool detaching;			/* Protected by the bus topology lock. */
 	unsigned int sysctl_xgmac_reg;
 	unsigned int sysctl_xpcs_mmd;
 	unsigned int sysctl_xpcs_reg;
