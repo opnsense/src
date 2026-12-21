@@ -692,8 +692,7 @@ xgbe_phy_get_comm_ownership(struct xgbe_prv_data *pdata)
 	 */
 	if (cold) {
 		mtx_lock(&xgbe_cold_comm_lock);
-	} else if (lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE | LK_TIMELOCK,
-	    NULL) != 0) {
+	} else if (lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE, NULL) == EWOULDBLOCK) {
 		axgbe_error("unable to grab lockmgr comms lock\n");
 		return (-ETIMEDOUT);
 	}
@@ -3872,8 +3871,7 @@ xgbe_phy_init(struct xgbe_prv_data *pdata)
 	if (!mtx_initialized(&xgbe_cold_comm_lock))
 		mtx_init(&xgbe_cold_comm_lock, "xgbe cold boot common lock",
 			NULL, MTX_DEF | MTX_RECURSE);
-	if (!lock_initialized(&xgbe_comm_lock.lock_object))
-		lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_CANRECURSE);
+	lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_TIMELOCK | LK_CANRECURSE);
 
 	/* Check if enabled */
 	if (!xgbe_phy_port_enabled(pdata)) {
