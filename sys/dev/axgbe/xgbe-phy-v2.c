@@ -1566,7 +1566,7 @@ xgbe_phy_sfp_signals(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	uint8_t gpio_reg, gpio_ports[2];
-	int ret = 0;
+	int mux_ret, ret;
 	int prev_sfp_inputs = phy_data->port_sfp_inputs;
 	int shift = GPIO_MASK_WIDTH * (3 - phy_data->port_id);
 
@@ -1602,13 +1602,15 @@ xgbe_phy_sfp_signals(struct xgbe_prv_data *pdata)
 	    __func__, phy_data->sfp_mod_absent, phy_data->sfp_gpio_inputs);
 
 put_mux:
-	ret = xgbe_phy_sfp_put_mux(pdata);
-	if (ret) {
+	mux_ret = xgbe_phy_sfp_put_mux(pdata);
+	if (mux_ret)
 		axgbe_error("I2C error putting SFP MUX\n");
-		ret = (-EIO);
-	}
 
-	return (ret);
+	if (ret != 0)
+		return (ret);
+
+	/* A fresh module-absent sample is valid even if mux cleanup fails. */
+	return (phy_data->sfp_mod_absent ? 0 : mux_ret);
 }
 
 static int
@@ -1790,9 +1792,7 @@ xgbe_phy_sfp_detect(struct xgbe_prv_data *pdata)
 	if (ret) {
 		/* Assume last known state when an error occurs */
 		axgbe_error("%s: eeprom read failed\n", __func__);
-		ret = xgbe_read_gpio_expander(pdata);
-
-		if (!ret)
+		if (xgbe_read_gpio_expander(pdata) == 0)
 			xgbe_log_gpio_expander(pdata);
 
 		goto put;
@@ -3229,10 +3229,11 @@ xgbe_phy_link_status(struct xgbe_prv_data *pdata, int *an_restart)
 		/* Check SFP signals */
 		axgbe_printf(3, "%s: calling phy detect\n", __func__);
 		ret = xgbe_phy_sfp_detect(pdata);
-
-		if (ret) {
+		if (ret != 0)
 			return (XGBE_LINK_UNKNOWN);
-		}
+
+		if (ret != 0)
+			return (XGBE_LINK_UNKNOWN);
 
 		if (phy_data->sfp_changed) {
 			axgbe_printf(1, "%s: SFP changed observed\n", __func__);
