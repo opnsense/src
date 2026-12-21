@@ -2379,19 +2379,19 @@ axgbe_if_update_admin_status(if_ctx_t ctx)
 	if (pdata->phy_link) {
 		if (sc->link_status == LINK_STATE_DOWN) {
 			sc->link_status = LINK_STATE_UP;
-			if (pdata->phy.speed & SPEED_10000)  
+			if (pdata->phy_speed == SPEED_10000)
 				iflib_link_state_change(ctx, LINK_STATE_UP,
 				    IF_Gbps(10));
-			else if (pdata->phy.speed & SPEED_2500)  
+			else if (pdata->phy_speed == SPEED_2500)
 				iflib_link_state_change(ctx, LINK_STATE_UP,
 				    IF_Gbps(2.5));
-			else if (pdata->phy.speed & SPEED_1000)  
+			else if (pdata->phy_speed == SPEED_1000)
 				iflib_link_state_change(ctx, LINK_STATE_UP,
 				    IF_Gbps(1));
-			else if (pdata->phy.speed & SPEED_100)  
+			else if (pdata->phy_speed == SPEED_100)
 				iflib_link_state_change(ctx, LINK_STATE_UP,
 				    IF_Mbps(100));
-			else if (pdata->phy.speed & SPEED_10)  
+			else if (pdata->phy_speed == SPEED_10)
 				iflib_link_state_change(ctx, LINK_STATE_UP,
 				    IF_Mbps(10));
 		}
