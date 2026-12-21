@@ -119,8 +119,27 @@
 #include <sys/lock.h>
 #include <sys/lockmgr.h>
 
-struct mtx xgbe_cold_comm_lock;
-struct lock xgbe_comm_lock;
+static struct mtx xgbe_cold_comm_lock;
+static struct lock xgbe_comm_lock;
+
+static void
+xgbe_comm_lock_init(void *arg __unused)
+{
+	mtx_init(&xgbe_cold_comm_lock, "xgbe cold boot common lock", NULL,
+	    MTX_DEF | MTX_RECURSE);
+	lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_CANRECURSE);
+}
+SYSINIT(xgbe_comm_lock, SI_SUB_DRIVERS, SI_ORDER_FIRST,
+    xgbe_comm_lock_init, NULL);
+
+static void
+xgbe_comm_lock_destroy(void *arg __unused)
+{
+	lockdestroy(&xgbe_comm_lock);
+	mtx_destroy(&xgbe_cold_comm_lock);
+}
+SYSUNINIT(xgbe_comm_lock, SI_SUB_DRIVERS, SI_ORDER_FIRST,
+    xgbe_comm_lock_destroy, NULL);
 
 #define XGBE_PHY_PORT_SPEED_100		BIT(0)
 #define XGBE_PHY_PORT_SPEED_1000	BIT(1)
@@ -685,6 +704,7 @@ xgbe_phy_get_comm_ownership(struct xgbe_prv_data *pdata)
 	struct xgbe_phy_data *phy_data = pdata->phy_data;
 	unsigned long timeout;
 	unsigned int mutex_id;
+	int ret;
 
 	/* The I2C and MDIO/GPIO bus is multiplexed between multiple devices,
 	 * the driver needs to take the software mutex and then the hardware
@@ -692,9 +712,12 @@ xgbe_phy_get_comm_ownership(struct xgbe_prv_data *pdata)
 	 */
 	if (cold) {
 		mtx_lock(&xgbe_cold_comm_lock);
-	} else if (lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE, NULL) == EWOULDBLOCK) {
-		axgbe_error("unable to grab lockmgr comms lock\n");
-		return (-ETIMEDOUT);
+	} else {
+		ret = lockmgr(&xgbe_comm_lock, LK_EXCLUSIVE | LK_TIMELOCK, NULL);
+		if (ret != 0) {
+			axgbe_error("unable to grab lockmgr comms lock: %d\n", ret);
+			return (ret == EWOULDBLOCK ? -ETIMEDOUT : -ret);
+		}
 	}
 
 	/* Clear the mutexes */
@@ -3866,12 +3889,6 @@ xgbe_phy_init(struct xgbe_prv_data *pdata)
 {
 	struct xgbe_phy_data *phy_data;
 	int ret;
-
-	/* Initialize the global locks */
-	if (!mtx_initialized(&xgbe_cold_comm_lock))
-		mtx_init(&xgbe_cold_comm_lock, "xgbe cold boot common lock",
-			NULL, MTX_DEF | MTX_RECURSE);
-	lockinit(&xgbe_comm_lock, 0, "xgbe", 500, LK_TIMELOCK | LK_CANRECURSE);
 
 	/* Check if enabled */
 	if (!xgbe_phy_port_enabled(pdata)) {
