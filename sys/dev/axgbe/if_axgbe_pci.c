@@ -575,6 +575,8 @@ axgbe_if_attach_pre(if_ctx_t ctx)
 		goto free_task_queue;
 	}
 
+	mtx_init(&pdata->i2c_mutex, "xgbe i2c mutex lock", NULL, MTX_DEF);
+
 	/* Init timers */
 	xgbe_init_timers(pdata);
 
@@ -1582,6 +1584,7 @@ axgbe_if_detach(if_ctx_t ctx)
 
 	/* Free workqueues */
 	taskqueue_free(pdata->dev_workqueue);
+	mtx_destroy(&pdata->i2c_mutex);
 
 	/* Release bus resources */
 	bus_release_resources(iflib_get_dev(ctx), axgbe_pci_mac_spec, mac_res);
