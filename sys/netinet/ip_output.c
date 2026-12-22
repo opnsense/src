@@ -494,7 +494,8 @@ again:
 
 		ia = ifatoia(nh->nh_ifa);
 		ifp = nh->nh_ifp;
-		counter_u64_add(nh->nh_pksent, 1);
+		if ((ro->ro_flags & RT_NH_BORROWED) == 0)
+			counter_u64_add(nh->nh_pksent, 1);
 		rt_update_ro_flags(ro, nh);
 		if (nh->nh_flags & NHF_GATEWAY)
 			gw = &nh->gw_sa;
@@ -746,6 +747,12 @@ sendit:
 			goto again;
 		}
 	}
+
+	/*
+	 * Keep caller-owned nexthops within the IPv4 forwarding path.
+	 */
+	if (ro != NULL && (ro->ro_flags & RT_NH_BORROWED))
+		ro = NULL;
 
 	if (vlan_pcp > -1)
 		EVL_APPLY_PRI(m, vlan_pcp);
@@ -1704,9 +1711,9 @@ ip_flush_fwdtag(struct mbuf *m)
 
 /*
  * Resolve a packet's next hop, including policy routing.
- * With NHR_REF the result is referenced.  Otherwise the result is borrowed
- * for the current epoch, or constructed in caller-owned storage, which
- * must not be installed in a route cache or passed to nhop_free().
+ * The flags apply to regular FIB lookups.  Explicit-interface nexthops
+ * are always constructed in caller-owned storage and borrowed within
+ * the current network epoch.  The caller must not cache or free them.
  */
 struct nhop_object *
 ip_fib_lookup(struct mbuf *m, struct sockaddr_in *dst, uint32_t flags,
@@ -1725,9 +1732,7 @@ ip_fib_lookup(struct mbuf *m, struct sockaddr_in *dst, uint32_t flags,
 			ifa = ifaof_ifpforaddr(sintosa(dst), ifp);
 			if (ifa == NULL)
 				return (NULL);
-			if ((flags & NHR_REF) != 0)
-				storage = NULL;
-			else if (storage == NULL)
+			if (storage == NULL)
 				return (NULL);
 			return (nhop_get_direct4(M_GETFIB(m), ifp, ifa,
 			    storage));

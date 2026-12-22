@@ -957,6 +957,7 @@ ip_forward(struct mbuf *m, int srcrt)
 	struct sockaddr_in *sin;
 	struct in_addr dest;
 	struct route ro;
+	struct nhop_object storage;
 	uint32_t flowid;
 	int error, type = 0, code = 0, mtu = 0;
 
@@ -982,17 +983,19 @@ ip_forward(struct mbuf *m, int srcrt)
 	sin->sin_len = sizeof(*sin);
 	sin->sin_addr = ip->ip_dst;
 	flowid = m->m_pkthdr.flowid;
-	ro.ro_nh = ip_fib_lookup(m, sin, NHR_REF, flowid, NULL);
+	ro.ro_nh = ip_fib_lookup(m, sin, NHR_REF, flowid, &storage);
+	if (ro.ro_nh == &storage)
+		ro.ro_flags |= RT_NH_BORROWED;
 	if (ro.ro_nh != NULL) {
 		if (ro.ro_nh->nh_flags & (NHF_BLACKHOLE | NHF_BROADCAST)) {
 			IPSTAT_INC(ips_cantforward);
 			m_freem(m);
-			NH_FREE(ro.ro_nh);
+			RO_NHFREE(&ro);
 			return;
 		}
 		if (ro.ro_nh->nh_flags & NHF_REJECT) {
 			IPSTAT_INC(ips_cantforward);
-			NH_FREE(ro.ro_nh);
+			RO_NHFREE(&ro);
 			icmp_error(m, ICMP_UNREACH, ICMP_UNREACH_HOST, 0, 0);
 			return;
 		}

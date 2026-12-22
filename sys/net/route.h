@@ -76,6 +76,7 @@ struct route {
 #define	RT_BLACKHOLE		0x0040		/* Destination is blackhole */
 #define	RT_HAS_GW		0x0080		/* Destination has GW  */
 #define	RT_LLE_CACHE		0x0100		/* Cache link layer  */
+#define	RT_NH_BORROWED		0x0200		/* No nexthop reference owned */
 
 struct rt_metrics {
 	u_long	rmx_locks;	/* Kernel must leave these values alone */
@@ -388,7 +389,10 @@ struct rt_addrinfo {
 
 #define	RO_NHFREE(_ro) do {					\
 	if ((_ro)->ro_nh) {					\
-		NH_FREE((_ro)->ro_nh);				\
+		if ((_ro)->ro_flags & RT_NH_BORROWED)		\
+			(_ro)->ro_flags &= ~RT_NH_BORROWED;	\
+		else						\
+			NH_FREE((_ro)->ro_nh);			\
 		(_ro)->ro_nh = NULL;				\
 	}							\
 } while (0)
@@ -398,10 +402,7 @@ struct rt_addrinfo {
 			LLE_FREE((ro)->ro_lle);				\
 			(ro)->ro_lle = NULL;				\
 		}							\
-		if ((ro)->ro_nh != NULL) {				\
-			NH_FREE((ro)->ro_nh);				\
-			(ro)->ro_nh = NULL;				\
-		}							\
+		RO_NHFREE(ro);						\
 	} while (0)
 
 #define RO_GET_FAMILY(ro, dst)	((ro) != NULL &&		\
