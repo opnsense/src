@@ -332,30 +332,20 @@ struct nhop_object *
 nhop_get_direct4(uint32_t fibnum, struct ifnet *ifp, struct ifaddr *ifa,
     struct nhop_object *nh)
 {
-	struct nhop_priv priv;
-	struct rib_head *rnh;
-	int error;
 
 	NET_EPOCH_ASSERT();
-	rnh = rt_tables_get_rnh(fibnum, AF_INET);
-	if (rnh == NULL)
+	MPASS(nh != NULL);
+	if (rt_tables_get_rnh(fibnum, AF_INET) == NULL)
 		return (NULL);
 
-	MPASS(nh != NULL);
 	bzero(nh, sizeof(*nh));
-	bzero(&priv, sizeof(priv));
-	nh->nh_priv = &priv;
-	priv.nh = nh;
-	priv.nh_fibnum = fibnum;
-	priv.nh_upper_family = AF_INET;
+	nh->nh_ifp = ifp;
+	nh->nh_aifp = ifp;
+	nh->nh_ifa = ifa;
+	nh->nh_mtu = ifp->if_mtu;
+	fill_sdl_from_ifp(&nh->gwl_sa, ifp);
 
-	nhop_set_transmit_ifp(nh, ifp);
-	nhop_set_src(nh, ifa);
-	nhop_set_direct_gw(nh, ifp);
-	nh->nh_aifp = get_aifp(nh);
-	error = rnh->rnh_augment_nh(fibnum, nh);
-	nh->nh_priv = NULL;
-	return (error == 0 ? nh : NULL);
+	return (nh);
 }
 
 struct nhop_object *
