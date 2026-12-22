@@ -154,6 +154,7 @@ struct nhop_object {
 
 #define	NH_IS_VALID(_nh)	RT_LINK_IS_UP((_nh)->nh_ifp)
 #define	NH_IS_NHGRP(_nh)	((_nh)->nh_flags & NHF_MULTIPATH)
+#define	NH_IS_EPHEMERAL(_nh, _storage)	((_nh) == &(_storage))
 
 #define	NH_FREE(_nh) do {					\
 	nhop_free(_nh);	\

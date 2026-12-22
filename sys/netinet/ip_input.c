@@ -984,7 +984,7 @@ ip_forward(struct mbuf *m, int srcrt)
 	sin->sin_addr = ip->ip_dst;
 	flowid = m->m_pkthdr.flowid;
 	ro.ro_nh = ip_fib_lookup(m, sin, NHR_REF, flowid, &storage);
-	if (ro.ro_nh == &storage)
+	if (NH_IS_EPHEMERAL(ro.ro_nh, storage))
 		ro.ro_flags |= RT_NH_BORROWED;
 	if (ro.ro_nh != NULL) {
 		if (ro.ro_nh->nh_flags & (NHF_BLACKHOLE | NHF_BROADCAST)) {

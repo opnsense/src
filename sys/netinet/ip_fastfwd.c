@@ -244,7 +244,8 @@ ip_tryforward(struct mbuf *m)
 {
 	struct ip *ip;
 	struct mbuf *m0 = NULL;
-	struct nhop_object storage, *nh = NULL;
+	struct nhop_object *nh = NULL;
+	struct nhop_object storage;
 	struct route ro;
 	struct sockaddr_in *dst;
 	const struct sockaddr *gw;
@@ -431,7 +432,7 @@ forwardlocal:
 	/*
 	 * Redo route lookup if the forwarding decision may have changed.
 	 */
-	if ((IP_HAS_NEXTHOP(m) || nh == &storage ||
+	if ((IP_HAS_NEXTHOP(m) || NH_IS_EPHEMERAL(nh, storage) ||
 	    dest.s_addr != rtdest.s_addr) &&
 	    ip_findroute(&nh, &dest, m, &storage) != 0)
 		return (NULL);	/* icmp unreach already sent */

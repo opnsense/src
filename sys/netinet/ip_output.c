@@ -735,7 +735,7 @@ sendit:
 					error = EHOSTUNREACH;
 					goto bad;
 				}
-				if (nh == &storage) {
+				if (NH_IS_EPHEMERAL(nh, storage)) {
 					ifp = nh->nh_ifp;
 					ia = ifatoia(nh->nh_ifa);
 					mtu = nh->nh_mtu;
