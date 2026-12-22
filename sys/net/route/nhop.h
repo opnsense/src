@@ -178,6 +178,8 @@ struct rib_head;
 #define	RT_CHANGE_RTFLAGS_MASK	RT_SET_RTFLAGS_MASK
 
 struct nhop_object *nhop_alloc(uint32_t fibnum, int family);
+struct nhop_object *nhop_get_direct4(uint32_t fibnum, struct ifnet *ifp,
+    struct ifaddr *ifa, struct nhop_object *storage);
 void nhop_copy(struct nhop_object *nh, const struct nhop_object *nh_orig);
 struct nhop_object *nhop_get_nhop(struct nhop_object *nh, int *perror);
 int nhop_get_unlinked(struct nhop_object *nh);
