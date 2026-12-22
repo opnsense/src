@@ -251,7 +251,6 @@ ip_tryforward(struct mbuf *m)
 	struct in_addr dest, odest, rtdest, osrc;
 	uint16_t ip_len, ip_off;
 	int error = 0;
-	bool fwdtag;
 	struct mbuf *mcopy = NULL;
 	struct in_addr redest;
 	/*
@@ -387,7 +386,6 @@ passin:
 	/*
 	 * Find route to destination.
 	 */
-	fwdtag = IP_HAS_NEXTHOP(m);
 	if (ip_findroute(&nh, &dest, m, &storage) != 0)
 		return (NULL);	/* icmp unreach already sent */
 
@@ -415,8 +413,8 @@ passin:
 	/*
 	 * Destination address changed?
 	 */
-	fwdtag = fwdtag || IP_HAS_NEXTHOP(m);
-	if (odest.s_addr != dest.s_addr || fwdtag) {
+	if (odest.s_addr != dest.s_addr || IP_HAS_NEXTHOP(m) ||
+	    (m->m_flags & M_FASTFWD_OURS)) {
 		/*
 		 * Is it now for a local address on this host?
 		 */
@@ -428,13 +426,15 @@ forwardlocal:
 			m->m_flags |= M_FASTFWD_OURS;
 			return (m);
 		}
-		/*
-		 * Redo route lookup with new destination address
-		 */
-		if ((fwdtag || dest.s_addr != rtdest.s_addr) &&
-		    ip_findroute(&nh, &dest, m, &storage) != 0)
-			return (NULL);	/* icmp unreach already sent */
 	}
+
+	/*
+	 * Redo route lookup if the forwarding decision may have changed.
+	 */
+	if ((IP_HAS_NEXTHOP(m) || nh == &storage ||
+	    dest.s_addr != rtdest.s_addr) &&
+	    ip_findroute(&nh, &dest, m, &storage) != 0)
+		return (NULL);	/* icmp unreach already sent */
 
 passout:
 	/*
