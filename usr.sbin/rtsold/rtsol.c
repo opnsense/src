@@ -573,7 +573,7 @@ ra_opt_handler(struct ifinfo *ifi)
 		TAILQ_FOREACH(rao, &rai->rai_ra_opt, rao_next) {
 			switch (rao->rao_type) {
 			case ND_OPT_RDNSS:
-				if (TS_CMP(&now, &rao->rao_expire, >)) {
+				if (TS_CMP(&now, &rao->rao_expire, >=)) {
 					warnmsg(LOG_INFO, __func__,
 					    "expired rdnss entry: %s",
 					    (char *)rao->rao_msg);
@@ -594,7 +594,7 @@ ra_opt_handler(struct ifinfo *ifi)
 				ifi->ifi_rdnss = IFI_DNSOPT_STATE_RECEIVED;
 				break;
 			case ND_OPT_DNSSL:
-				if (TS_CMP(&now, &rao->rao_expire, >)) {
+				if (TS_CMP(&now, &rao->rao_expire, >=)) {
 					warnmsg(LOG_INFO, __func__,
 					    "expired dnssl entry: %s",
 					    (char *)rao->rao_msg);
